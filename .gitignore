@@ -1,0 +1,12 @@
+# Local build and test products
+/.build/
+/DerivedData/
+
+# macOS and Xcode per-user state
+.DS_Store
+xcuserdata/
+*.xcuserstate
+
+# Python web-runtime caches
+__pycache__/
+*.py[cod]

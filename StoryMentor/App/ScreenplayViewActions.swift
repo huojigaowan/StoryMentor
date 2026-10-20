@@ -1,0 +1,39 @@
+import SwiftUI
+
+/// Formatting and view actions exposed only while the screenplay editor owns
+/// keyboard focus. File actions remain available through the scene-scoped
+/// screenplay actions value.
+private struct ScreenplayEditorActionsKey: FocusedValueKey {
+    typealias Value = ScreenplayFocusedActions
+}
+
+private struct ScreenplayViewActionsKey: FocusedValueKey {
+    typealias Value = ScreenplayViewActions
+}
+
+extension FocusedValues {
+    var screenplayEditorActions: ScreenplayFocusedActions? {
+        get { self[ScreenplayEditorActionsKey.self] }
+        set { self[ScreenplayEditorActionsKey.self] = newValue }
+    }
+
+    var screenplayViewActions: ScreenplayViewActions? {
+        get { self[ScreenplayViewActionsKey.self] }
+        set { self[ScreenplayViewActionsKey.self] = newValue }
+    }
+}
+
+struct ScreenplayViewActions {
+    let zoom: Double
+    let fitsWidth: Bool
+    let showsRuler: Bool
+    let showsInvisibles: Bool
+    let setZoom: (Double) -> Void
+    let setFitsWidth: (Bool) -> Void
+    let setShowsRuler: (Bool) -> Void
+    let setShowsInvisibles: (Bool) -> Void
+    let paperIsWhite: Bool
+    /// Opens the macOS colour panel for the paper.
+    let showPaperColors: () -> Void
+    let resetPaperToWhite: () -> Void
+}
