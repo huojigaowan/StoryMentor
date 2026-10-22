@@ -49,5 +49,6 @@ fi
   -only-testing:StoryMentorTests/StoryDigestAutomaticTests \
   -only-testing:StoryMentorTests/ScreenplayToolsTests \
   -only-testing:StoryMentorTests/ProjectDeliveryExportTests \
+  -only-testing:StoryMentorTests/ScreenplayTypewriterTests \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
   test "$@"

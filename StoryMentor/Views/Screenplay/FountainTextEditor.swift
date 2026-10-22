@@ -283,8 +283,11 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
     var bottomOverlayInset: CGFloat = 0
     /// The paper colour on screen; export ignores it.
     var paperColor = ScreenplayPaperColor.white
-    /// 打字机滚动：输入时光标所在行保持在纸面中央。
-    var typewriterScroll = false
+    /// 打字机：启用后打字时光标所在行保持在可见区域约三分之一处；标记随光标移动。
+    var typewriterEnabled = false
+    var typewriterMark: ScreenplayTypewriterMark = .line
+    /// Esc 在专注模式下退出专注；返回是否已处理。
+    var onExitFocusMode: (() -> Bool)?
     /// 结构线：段落标题在页边连成竖线。
     var showsStructureLines = false
 
@@ -299,7 +302,8 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             && lhs.zoomScale == rhs.zoomScale
             && lhs.isEditable == rhs.isEditable
             && lhs.showsInvisibleCharacters == rhs.showsInvisibleCharacters
-            && lhs.typewriterScroll == rhs.typewriterScroll
+            && lhs.typewriterEnabled == rhs.typewriterEnabled
+            && lhs.typewriterMark == rhs.typewriterMark
             && lhs.showsStructureLines == rhs.showsStructureLines
             && lhs.documentOptionsOverride == rhs.documentOptionsOverride
             && lhs.productionOptionsOverride == rhs.productionOptionsOverride
@@ -404,6 +408,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         if let paper = textView as? ScreenplayPaperTextView, paper.showsStructureLines != showsStructureLines {
             paper.showsStructureLines = showsStructureLines
             paper.needsDisplay = true
+        }
+        let typewriterStyle: ScreenplayTypewriterMark = typewriterEnabled ? typewriterMark : .none
+        if let paper = textView as? ScreenplayPaperTextView, paper.typewriterMarkStyle != typewriterStyle {
+            paper.typewriterMarkStyle = typewriterStyle
         }
         if textView.isEditable != isEditable {
             textView.isEditable = isEditable
@@ -608,6 +616,11 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 dismissPicker()
                 return
             }
+            // The typewriter moves the typing spot only for the author's typing,
+            // and after this edit has been restyled. Undo, redo and programmatic
+            // edits leave the view where it is.
+            let typed = !isProgrammaticEdit && !screenplayUndoManager.isUndoing && !screenplayUndoManager.isRedoing
+            defer { if typed { keepTypingSpotForTypewriter() } }
             let oldText = observedText
             let currentText = textView.string
             if oldText != currentText, !textView.hasMarkedText() {
@@ -1259,6 +1272,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             paper.elementShortcutHandler = { [weak self] event in self?.handleElementShortcut(event) ?? false }
             paper.productionMenuProvider = { nil }
             paper.insertionPointDidMove = { [weak self] in self?.updateCurrentElement() }
+            paper.exitFocusHandler = { [weak self] in
+                guard let exit = self?.parent.onExitFocusMode else { return false }
+                return exit()
+            }
             paper.pickerKeyHandler = { [weak self] event in self?.handleChooserKey(event) ?? false }
             paper.capitalizesTypedLetter = { [weak self] in self?.capitalizesTypedLetter() ?? false }
             paper.modifierFlagsDidChange = { [weak self] flags in self?.modifierFlagsDidChange(flags) }
@@ -1968,15 +1985,16 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             }
         }
 
-        /// 打字机滚动：把光标所在行移到可见区域中央。只在光标移动或输入时调整，用户自己滚动时不抢。
-        private func centerCaretForTypewriter() {
-            guard parent.typewriterScroll, let textView, let scroll = textView.enclosingScrollView,
+        /// 打字机：打字时把光标所在行移到可见区域约三分之一处，文字随打字向上走。
+        /// 光标移动、点击和滚动都不调整，与 Final Draft 一致。
+        private func keepTypingSpotForTypewriter() {
+            guard parent.typewriterEnabled, let textView, let scroll = textView.enclosingScrollView,
                   !textView.hasMarkedText(),
                   let caret = ScreenplayTextLayoutGeometry.caretRect(atUTF16: textView.selectedRange().location, in: textView)
             else { return }
             let clip = scroll.contentView
             let origin = textView.textContainerOrigin
-            let target = caret.midY + origin.y - clip.bounds.height / 2
+            let target = ScreenplayTypewriter.scrollOriginY(caretMidY: caret.midY + origin.y, visibleHeight: clip.bounds.height)
             let maxY = max(0, textView.frame.height - clip.bounds.height)
             let y = min(max(0, target), maxY)
             guard abs(y - clip.bounds.origin.y) > 2 else { return }
@@ -2204,7 +2222,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         }
 
         func updateCurrentElement() {
-            centerCaretForTypewriter()
+            // The typewriter mark follows the caret, so it is redrawn on every move.
+            if let paper = textView as? ScreenplayPaperTextView, paper.typewriterMarkStyle != .none {
+                paper.needsDisplay = true
+            }
             guard let textView else { return }
             let selection = textView.selectedRange()
             // The empty EOF paragraph has no painted character. Reading the

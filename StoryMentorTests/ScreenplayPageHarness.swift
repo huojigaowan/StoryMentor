@@ -21,10 +21,14 @@ final class ScreenplayPageHarness {
     /// it reach SwiftUI's gestures.
     init(text: String, mode: ScreenplayPlanningMode, withWorkshop: Bool = false,
          size: CGSize = CGSize(width: 1100, height: 820), clickable: Bool = false,
-         splitAxis: ScreenplaySplitAxis = .off) throws {
+         splitAxis: ScreenplaySplitAxis = .off, typewriter: Bool = false) throws {
+        // The typewriter is pinned either way: the author's own setting must not
+        // move the typing spot in these tests.
         let pinned: [String: Any] = [
             "storymentor.planning.mode": mode.rawValue,
             "storymentor.planning.split-axis": splitAxis.rawValue,
+            "storymentor.screenplay.typewriter": typewriter,
+            "storymentor.screenplay.typewriter.mark": ScreenplayTypewriterMark.line.rawValue,
             "storymentor.screenplay.overview": ScreenplayOverview.off.rawValue,
             "storymentor.paper.zoom": 1.0,
             "storymentor.paper.fit-width": true,

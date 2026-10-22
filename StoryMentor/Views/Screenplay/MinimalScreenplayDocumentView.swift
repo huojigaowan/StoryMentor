@@ -78,9 +78,13 @@ struct MinimalScreenplayDocumentView: View {
     @AppStorage("storymentor.screenplay.inspector") private var showsSidebar = false
     @State private var showingPasteConvertSheet = false
     @State private var screenplayCommand: ScreenplayCommand?
-    @AppStorage("storymentor.screenplay.typewriter") private var typewriterScroll = false
+    @AppStorage("storymentor.screenplay.typewriter") private var typewriterEnabled = false
+    @AppStorage("storymentor.screenplay.typewriter.mark") private var typewriterMark = ScreenplayTypewriterMark.line
     @AppStorage("storymentor.screenplay.structure-lines") private var structureLines = false
-    @AppStorage("storymentor.screenplay.focus") private var focusMode = false
+    /// 专注模式只属于本次打开的窗口，与 Final Draft 一样不跨启动保存。
+    @State private var focusMode = false
+    /// 专注模式是否由它自己进入了全屏；关闭时只退出它进入的全屏。
+    @State private var focusEnteredFullScreen = false
     @State private var conversionWarnings: [ScriptConversionWarning] = []
     @State private var conversionElements: [ScriptElementItem] = []
     @State private var lastSavedText = ""
@@ -250,9 +254,7 @@ struct MinimalScreenplayDocumentView: View {
                 }
                 paperView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if !focusMode {
-                    documentStatus(zoom: scale)
-                }
+                documentStatus(zoom: scale)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .onChange(of: requested) { _, next in
@@ -293,6 +295,7 @@ struct MinimalScreenplayDocumentView: View {
                 manuscriptToolbar
             }
         }
+        .onChange(of: focusMode) { _, focused in applyFocusWindow(focused) }
         .sheet(isPresented: $showingElementSettings) {
             ScreenplayElementSettingsView(
                 styles: workspaceState?.elementStyles ?? ScreenplayElementStyleDefinition.defaultStyles,
@@ -412,7 +415,8 @@ struct MinimalScreenplayDocumentView: View {
             studioSession: history == nil ? studioSession : nil,
             documentOptionsOverride: document, productionOptionsOverride: production,
             sceneIDsOverride: sceneIDs, bottomOverlayInset: footerInset, paperColor: paperColor,
-            typewriterScroll: typewriterScroll, showsStructureLines: structureLines)
+            typewriterEnabled: typewriterEnabled, typewriterMark: typewriterMark,
+            onExitFocusMode: exitFocusMode, showsStructureLines: structureLines)
     }
 
     /// One sheet of paper. While a trial is open, a second real editor bound to
@@ -524,7 +528,8 @@ struct MinimalScreenplayDocumentView: View {
             onRefusedEdit: { desk.flash("试稿外的正文保持原样。要改那里，先“暂放”回到正文。") },
             bottomOverlayInset: footerInset,
             paperColor: paperColor,
-            typewriterScroll: typewriterScroll, showsStructureLines: structureLines)
+            typewriterEnabled: typewriterEnabled, typewriterMark: typewriterMark,
+            onExitFocusMode: exitFocusMode, showsStructureLines: structureLines)
     }
 
     private var paperColor: ScreenplayPaperColor {
@@ -1498,13 +1503,36 @@ struct MinimalScreenplayDocumentView: View {
             paperIsWhite: paperColor.isWhite,
             showPaperColors: showPaperColorPanel,
             resetPaperToWhite: resetPaperToWhite,
-            typewriterScroll: typewriterScroll,
-            setTypewriterScroll: { typewriterScroll = $0 },
+            typewriterEnabled: typewriterEnabled,
+            setTypewriterEnabled: { typewriterEnabled = $0 },
+            typewriterMark: typewriterMark,
+            setTypewriterMark: { typewriterMark = $0 },
             structureLines: structureLines,
             setStructureLines: { structureLines = $0 },
             focusMode: focusMode,
             setFocusMode: { focusMode = $0 }
         )
+    }
+
+    /// 专注模式：与 Final Draft 一样进入全屏并收起工具栏；关闭时恢复工具栏，并退出由它进入的全屏。
+    private func applyFocusWindow(_ focused: Bool) {
+        guard let window = NSApp.keyWindow else { return }
+        window.toolbar?.isVisible = !focused
+        let isFullScreen = window.styleMask.contains(.fullScreen)
+        if focused, !isFullScreen {
+            focusEnteredFullScreen = true
+            window.toggleFullScreen(nil)
+        } else if !focused, focusEnteredFullScreen {
+            focusEnteredFullScreen = false
+            if isFullScreen { window.toggleFullScreen(nil) }
+        }
+    }
+
+    /// Esc 退出专注模式；不在专注模式时返回 false，Esc 照常交给编辑器。
+    private func exitFocusMode() -> Bool {
+        guard focusMode else { return false }
+        focusMode = false
+        return true
     }
 
     private var clampedPaperZoom: Double {

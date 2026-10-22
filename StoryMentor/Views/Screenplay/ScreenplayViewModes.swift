@@ -160,6 +160,57 @@ struct ScreenplayOverviewView: View {
     }
 }
 
+/// 打字机标记，与 Final Draft 的 Typewriter 菜单一致：光标所在行画方框（框）、
+/// 压一条横线（线），或不画（无）。打字机未启用时不画任何标记。
+enum ScreenplayTypewriterMark: String, CaseIterable, Identifiable {
+    case frame
+    case line
+    case none
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .frame: "框"
+        case .line: "线"
+        case .none: "无"
+        }
+    }
+}
+
+/// 打字机的打字位置：打字时光标所在行保持在可见区域约三分之一高度处，文字随打字向上走。
+enum ScreenplayTypewriter {
+    /// 让光标所在行的中线落在可见区域三分之一处所需的滚动位置。
+    static func scrollOriginY(caretMidY: CGFloat, visibleHeight: CGFloat) -> CGFloat {
+        caretMidY - visibleHeight / 3
+    }
+}
+
+extension ScreenplayPaperTextView {
+    /// 打字机标记：横跨纸面宽度，框住或压在光标所在行下面，随光标移动。
+    func drawTypewriterMark(_ dirtyRect: NSRect) {
+        guard typewriterMarkStyle != .none,
+              let caret = ScreenplayTextLayoutGeometry.caretRect(atUTF16: selectedRange().location, in: self)
+        else { return }
+        let origin = textContainerOrigin
+        let width = geometry.width * zoomScale
+        let left = (bounds.width - width) / 2
+        let top = caret.minY + origin.y
+        let bottom = caret.maxY + origin.y
+        guard NSRect(x: left, y: top, width: width, height: bottom - top + 4).intersects(dirtyRect) else { return }
+        let path = NSBezierPath()
+        if typewriterMarkStyle == .frame {
+            path.appendRect(NSRect(x: left + 0.5, y: top, width: width - 1, height: bottom - top))
+        } else {
+            path.move(to: NSPoint(x: left, y: bottom + 2))
+            path.line(to: NSPoint(x: left + width, y: bottom + 2))
+        }
+        NSColor.secondaryLabelColor.withAlphaComponent(0.6).setStroke()
+        path.lineWidth = 0.8
+        path.stroke()
+    }
+}
+
 extension ScreenplayPaperTextView {
     /// 结构线：每个段落标题在页边画一根竖线，一直延伸到下一个段落标题或可见区域底部。
     func drawStructureLines(_ dirtyRect: NSRect) {

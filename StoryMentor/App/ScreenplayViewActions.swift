@@ -36,13 +36,15 @@ struct ScreenplayViewActions {
     /// Opens the macOS colour panel for the paper.
     let showPaperColors: () -> Void
     let resetPaperToWhite: () -> Void
-    /// 打字机滚动：输入时把光标所在行保持在纸面中央。
-    let typewriterScroll: Bool
-    let setTypewriterScroll: (Bool) -> Void
+    /// 打字机：启用后打字时把打字位置保持在约三分之一处；标记为框、线或无。
+    let typewriterEnabled: Bool
+    let setTypewriterEnabled: (Bool) -> Void
+    let typewriterMark: ScreenplayTypewriterMark
+    let setTypewriterMark: (ScreenplayTypewriterMark) -> Void
     /// 结构线：段落标题在页边连成竖线，标出幕或段落的起止。
     let structureLines: Bool
     let setStructureLines: (Bool) -> Void
-    /// 专注模式：隐藏侧栏和状态栏，只留纸面。
+    /// 专注模式：全屏并收起工具栏、标尺和大纲编辑器，状态栏保留（与 Final Draft 一致）。
     let focusMode: Bool
     let setFocusMode: (Bool) -> Void
 }

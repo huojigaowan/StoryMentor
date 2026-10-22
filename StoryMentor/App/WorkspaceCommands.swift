@@ -40,10 +40,20 @@ struct WorkspaceCommands: Commands {
                 planning?.setOverview(planning?.overview == .cards ? .off : .cards)
             }
             .disabled(planning?.mode != .script)
-            Toggle("打字机滚动", isOn: Binding(
-                get: { script?.typewriterScroll ?? false },
-                set: { script?.setTypewriterScroll($0) }
-            ))
+            Menu("打字机") {
+                Toggle("启用", isOn: Binding(
+                    get: { script?.typewriterEnabled ?? false },
+                    set: { script?.setTypewriterEnabled($0) }
+                ))
+                Divider()
+                ForEach(ScreenplayTypewriterMark.allCases) { mark in
+                    Toggle(mark.title, isOn: Binding(
+                        get: { script?.typewriterMark == mark },
+                        set: { if $0 { script?.setTypewriterMark(mark) } }
+                    ))
+                }
+                .disabled(script?.typewriterEnabled != true)
+            }
             .disabled(script == nil)
             Toggle("结构线", isOn: Binding(
                 get: { script?.structureLines ?? false },

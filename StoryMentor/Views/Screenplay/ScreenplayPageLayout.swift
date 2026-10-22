@@ -133,6 +133,15 @@ struct ScreenplayProposalMarks: Equatable {
 final class ScreenplayPaperTextView: NSTextView {
     /// 结构线开关，由编辑器同步；画在页边，不影响排版。
     var showsStructureLines = false
+    /// 打字机标记（框／线／无），打字机未启用时为无。由编辑器同步。
+    var typewriterMarkStyle: ScreenplayTypewriterMark = .none {
+        didSet {
+            guard oldValue != typewriterMarkStyle else { return }
+            needsDisplay = true
+        }
+    }
+    /// Esc 在专注模式下退出专注；返回是否已处理。由编辑器同步。
+    var exitFocusHandler: (() -> Bool)?
 
     // NSTextView's textLayoutManager reference is weak. Retain the content
     // network and its paragraph delegate for the lifetime of this editor.
@@ -605,6 +614,7 @@ final class ScreenplayPaperTextView: NSTextView {
         super.draw(dirtyRect)
         drawGhostSuffix()
         if showsStructureLines { drawStructureLines(dirtyRect) }
+        drawTypewriterMark(dirtyRect)
         if usesContinuousScroll, !showsDocumentInvisibles { return }
         guard textLayoutManager != nil, !string.isEmpty else { return }
         let origin = textContainerOrigin
@@ -745,6 +755,8 @@ final class ScreenplayPaperTextView: NSTextView {
         // Marked text belongs to the input method; an open chooser takes
         // its letters before the input method can start composing.
         if !hasMarkedText(), pickerKeyHandler?(event) == true { return }
+        // Esc leaves focus mode, as in Final Draft. Otherwise Esc stays with the text view.
+        if event.keyCode == 53, !hasMarkedText(), exitFocusHandler?() == true { return }
         super.keyDown(with: event)
     }
 
