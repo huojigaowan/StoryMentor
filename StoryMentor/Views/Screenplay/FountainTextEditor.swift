@@ -21,7 +21,7 @@ enum ScreenplayEditorPalette {
     static let insertionPoint = NSColor.controlAccentColor
 }
 
-private extension NSAttributedString.Key {
+extension NSAttributedString.Key {
     static let screenplayElementStyleID = NSAttributedString.Key(
         "StoryMentor.ScreenplayElementStyleID"
     )
@@ -283,6 +283,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
     var bottomOverlayInset: CGFloat = 0
     /// The paper colour on screen; export ignores it.
     var paperColor = ScreenplayPaperColor.white
+    /// 打字机滚动：输入时光标所在行保持在纸面中央。
+    var typewriterScroll = false
+    /// 结构线：段落标题在页边连成竖线。
+    var showsStructureLines = false
 
     /// Cursor moves must not call updateNSView. That pass restyles the paper
     /// and is the full-screen flash on click. Live options stay in the check
@@ -295,6 +299,8 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             && lhs.zoomScale == rhs.zoomScale
             && lhs.isEditable == rhs.isEditable
             && lhs.showsInvisibleCharacters == rhs.showsInvisibleCharacters
+            && lhs.typewriterScroll == rhs.typewriterScroll
+            && lhs.showsStructureLines == rhs.showsStructureLines
             && lhs.documentOptionsOverride == rhs.documentOptionsOverride
             && lhs.productionOptionsOverride == rhs.productionOptionsOverride
             && lhs.sceneIDsOverride == rhs.sceneIDsOverride
@@ -395,6 +401,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         context.coordinator.isInsideRepresentableUpdate = true
         defer { context.coordinator.isInsideRepresentableUpdate = false }
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        if let paper = textView as? ScreenplayPaperTextView, paper.showsStructureLines != showsStructureLines {
+            paper.showsStructureLines = showsStructureLines
+            paper.needsDisplay = true
+        }
         if textView.isEditable != isEditable {
             textView.isEditable = isEditable
         }
@@ -1205,6 +1215,33 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 if set.strikeThrough { storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range) }
                 if set.bold { storage.addAttribute(.strokeWidth, value: -0.6, range: range) }
             }
+            // 文字颜色与高亮色：作者在正文里选中后设定，按范围记录。
+            for mark in production.colorMarks {
+                let start = min(max(0, mark.range.location), storage.length)
+                let range = NSRange(location: start, length: min(mark.range.length, storage.length - start))
+                guard range.length > 0 else { continue }
+                if let hex = mark.textColorHex, let color = NSColor(studioHex: hex) {
+                    storage.addAttribute(.foregroundColor, value: color, range: range)
+                }
+                if let hex = mark.highlightHex, let color = NSColor(studioHex: hex) {
+                    storage.addAttribute(.backgroundColor, value: color.withAlphaComponent(0.45), range: range)
+                }
+            }
+            // 人物高亮：人物行（按元素样式认出）的名字在指定人物列表里时，整行加底色。
+            let highlighted = Set(lastDocumentOptions?.highlightedCharacters ?? [])
+            if !highlighted.isEmpty {
+                let value = storage.string as NSString
+                var cueLines: [NSRange] = []
+                storage.enumerateAttribute(.screenplayElementStyleID, in: NSRange(location: 0, length: storage.length)) { styleID, range, _ in
+                    guard (styleID as? String) == ScreenplayElementStyleID.character else { return }
+                    let line = value.paragraphRange(for: NSRange(location: range.location, length: 0))
+                    let name = ScreenplayCueName.name(from: value.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines))
+                    if highlighted.contains(name) { cueLines.append(line) }
+                }
+                for line in cueLines {
+                    storage.addAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.35), range: line)
+                }
+            }
             if production.tagsMode {
                 for tag in production.tags {
                     guard let source = tag.range, source.location >= 0, source.location < storage.length,
@@ -1931,6 +1968,22 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             }
         }
 
+        /// 打字机滚动：把光标所在行移到可见区域中央。只在光标移动或输入时调整，用户自己滚动时不抢。
+        private func centerCaretForTypewriter() {
+            guard parent.typewriterScroll, let textView, let scroll = textView.enclosingScrollView,
+                  !textView.hasMarkedText(),
+                  let caret = ScreenplayTextLayoutGeometry.caretRect(atUTF16: textView.selectedRange().location, in: textView)
+            else { return }
+            let clip = scroll.contentView
+            let origin = textView.textContainerOrigin
+            let target = caret.midY + origin.y - clip.bounds.height / 2
+            let maxY = max(0, textView.frame.height - clip.bounds.height)
+            let y = min(max(0, target), maxY)
+            guard abs(y - clip.bounds.origin.y) > 2 else { return }
+            clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: y))
+            scroll.reflectScrolledClipView(clip)
+        }
+
         private func currentVisibleRange() -> NSRange? {
             guard let textView, textView.textLayoutManager != nil else { return nil }
             let origin = textView.textContainerOrigin
@@ -2151,6 +2204,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         }
 
         func updateCurrentElement() {
+            centerCaretForTypewriter()
             guard let textView else { return }
             let selection = textView.selectedRange()
             // The empty EOF paragraph has no painted character. Reading the

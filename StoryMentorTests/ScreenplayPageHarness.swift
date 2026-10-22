@@ -20,9 +20,12 @@ final class ScreenplayPageHarness {
     /// window without activating the test host, so mouse events sent through
     /// it reach SwiftUI's gestures.
     init(text: String, mode: ScreenplayPlanningMode, withWorkshop: Bool = false,
-         size: CGSize = CGSize(width: 1100, height: 820), clickable: Bool = false) throws {
+         size: CGSize = CGSize(width: 1100, height: 820), clickable: Bool = false,
+         splitAxis: ScreenplaySplitAxis = .off) throws {
         let pinned: [String: Any] = [
             "storymentor.planning.mode": mode.rawValue,
+            "storymentor.planning.split-axis": splitAxis.rawValue,
+            "storymentor.screenplay.overview": ScreenplayOverview.off.rawValue,
             "storymentor.paper.zoom": 1.0,
             "storymentor.paper.fit-width": true,
             "storymentor.outline.hidden": false,

@@ -25,6 +25,10 @@ final class ScreenplayStudioSession {
     var navigatorVisible = false
     var navigatorTab = "scenes"
     var selectedTextRevision = 0
+    private static let automaticBackupInterval: TimeInterval = 600
+    private static let automaticBackupLimit = 40
+    @ObservationIgnored private var lastAutomaticBackup = Date.distantPast
+    @ObservationIgnored private var lastAutomaticBackupText: String?
 
     init(project: StoryProject, workspace: ScreenplayWorkspaceState,
          modelContext: ModelContext, editor: FountainEditorController) {
@@ -59,8 +63,33 @@ final class ScreenplayStudioSession {
         guard isCurrentDocument else { return }
         project.touch()
         workspace.updatedAt = .now
+        backupIfDue()
         do { try ProjectPersistenceStore.savePendingChanges(in: modelContext) }
         catch { report(error) }
+    }
+
+    /// 自动备份：正文有改动，且离上一次备份已超过十分钟，才在保存时记一个版本快照。
+    /// 只保留最近的若干份自动备份，手动存的版本快照不受影响。
+    private func backupIfDue() {
+        guard Date.now.timeIntervalSince(lastAutomaticBackup) >= Self.automaticBackupInterval else { return }
+        let value = project.screenplayText
+        guard !value.isEmpty, value != lastAutomaticBackupText else { return }
+        // 先记下时间，删除旧版本时会再次调用 save()，这里要挡住递归。
+        lastAutomaticBackup = .now
+        lastAutomaticBackupText = value
+        let stamp = Date.now.formatted(date: .omitted, time: .shortened)
+        guard workspace.addRevision(
+            title: "自动备份 " + stamp,
+            fountainText: value,
+            sourceOutline: ScreenplayVersionStore.outlineSnapshot(project),
+            adoptedScenesData: project.currentEpisode?.adoptedScenesData,
+            parentID: project.currentEpisode?.activeRevisionID
+        ) else { return }
+        // 版本列表按新到旧排列，跳过最近的几份，其余的自动备份删掉。
+        let automatic = workspace.revisions.filter { $0.title.hasPrefix("自动备份") }
+        for old in automatic.dropFirst(Self.automaticBackupLimit) {
+            try? ScreenplayVersionStore.delete(old.id, in: self)
+        }
     }
     @discardableResult
     func checkpoint(_ title: String) -> Bool {
@@ -133,6 +162,27 @@ final class ScreenplayStudioSession {
                 guard updated != at else { continue }
                 options.bookmarks[index].location = updated
                 optionsChanged = true
+            }
+        }
+        // 颜色标记跟着正文偏移，和书签一样；删掉整段文字的标记随之消失。
+        let production = productionOptions
+        if !production.colorMarks.isEmpty {
+            func shifted(_ at: Int) -> Int {
+                if at >= oldEnd && at > prefix { return max(0, at + delta) }
+                if at > prefix { return prefix }
+                return at
+            }
+            var updated = production
+            updated.colorMarks = production.colorMarks.compactMap { mark in
+                let start = shifted(mark.range.location)
+                let end = shifted(mark.range.location + mark.range.length)
+                guard end > start else { return nil }
+                var copy = mark
+                copy.range = ProductionTextRange(NSRange(location: start, length: end - start))
+                return copy
+            }
+            if updated != production, let data = try? JSONEncoder().encode(updated) {
+                workspace.productionOptionsData = data
             }
         }
         // SmartType reads cue names and locations from the paper itself.

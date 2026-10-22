@@ -1,6 +1,6 @@
 import Foundation
 
-// Legacy document metadata only. Macros no longer have UI or execute in the editor.
+// 宏是作者在“工具 → 宏”里写下的整段文字，插入时原样放进正文。
 struct ScreenplayMacro: Codable, Equatable, Identifiable {
     var id: UUID = UUID()
     var name: String = "新宏"
@@ -76,6 +76,15 @@ struct ScreenplayDocumentOptions: Codable, Equatable {
     ]
     var macros: [ScreenplayMacro] = []
     var bookmarks: [ScreenplayBookmark] = []
+    /// 无对白人物：不说话但要出现在演员表和人物报告里。
+    var nonSpeakingCharacters: [String] = []
+    /// 文档标签，例如“初稿”“修订稿 A”，打印时写在页眉中间。
+    var documentLabel = ""
+    /// 人物高亮：这些人物的人物行在编辑器和打印稿中被底色标出。
+    var highlightedCharacters: [String] = []
+    /// 跟踪更改：开启后记住上一次接受时的正文，与当前正文对比。
+    var trackChangesEnabled = false
+    var trackBaseline = ""
     var lineSpacing = "Normal"
     var paperType = "A4"
     var smartQuotes = false
@@ -100,6 +109,7 @@ struct ScreenplayDocumentOptions: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case projectFormat
         case storyPlan
+        case nonSpeakingCharacters, documentLabel, highlightedCharacters, trackChangesEnabled, trackBaseline
         case pageWidth,pageHeight,marginTop,marginBottom,marginLeft,marginRight
         case headerLeft,headerCenter,headerRight,footerLeft,footerCenter,footerRight
         case headerDistance,footerDistance,headerFontName,headerFontSize,continuedFontName,continuedFontSize,firstPageNumber,showPageNumberOnFirstPage
@@ -121,6 +131,7 @@ struct ScreenplayDocumentOptions: Codable, Equatable {
         headerDistance=d(.headerDistance,36); footerDistance=d(.footerDistance,36); headerFontName=d(.headerFontName,"Courier"); headerFontSize=d(.headerFontSize,12); continuedFontName=d(.continuedFontName,"Courier"); continuedFontSize=d(.continuedFontSize,12); firstPageNumber=d(.firstPageNumber,1); showPageNumberOnFirstPage=d(.showPageNumberOnFirstPage,false)
         watermarkText=d(.watermarkText,""); watermarkOpacity=d(.watermarkOpacity,0.18); watermarkAngle=d(.watermarkAngle,-35); watermarkSize=d(.watermarkSize,48); titlePageText=d(.titlePageText,""); titlePageEnabled=d(.titlePageEnabled,false)
         moreText=d(.moreText,"(MORE)"); continuedText=d(.continuedText,"(CONT'D)"); automaticMores=d(.automaticMores,true); automaticContinueds=d(.automaticContinueds,true); automaticCharacterContinueds=d(.automaticCharacterContinueds,true); sceneContinuedTop=d(.sceneContinuedTop,"(CONTINUED:)"); sceneContinuedBottom=d(.sceneContinuedBottom,"(CONTINUED)"); smartTypeEnabled=d(.smartTypeEnabled,true)
+        nonSpeakingCharacters=d(.nonSpeakingCharacters,[]); documentLabel=d(.documentLabel,""); highlightedCharacters=d(.highlightedCharacters,[]); trackChangesEnabled=d(.trackChangesEnabled,false); trackBaseline=d(.trackBaseline,"")
         smartTypeEntries=d(.smartTypeEntries, ["characters":[],"locations":[],"times":[],"intExt":[],"extensions":[],"transitions":[]]); macros=d(.macros,[]); bookmarks=d(.bookmarks,[])
         lineSpacing=d(.lineSpacing,"Normal"); paperType=d(.paperType,"A4"); smartQuotes=d(.smartQuotes,false); breakAtSentences=d(.breakAtSentences,false); pageColorHex=d(.pageColorHex,""); textColorHex=d(.textColorHex,"#000000"); invisiblesColorHex=d(.invisiblesColorHex,"#808080"); keepColorsInPDF=d(.keepColorsInPDF,false); showHeader=d(.showHeader,true); showHeaderOnFirstPage=d(.showHeaderOnFirstPage,false); showFooter=d(.showFooter,false); showFooterOnFirstPage=d(.showFooterOnFirstPage,false)
         smartTypeAutoPosition=d(.smartTypeAutoPosition,true); smartTypeAlphabetical=d(.smartTypeAlphabetical,true); smartTypeGuessNextCharacter=d(.smartTypeGuessNextCharacter,false); smartTypeTabToExtension=d(.smartTypeTabToExtension,false); continuedPageNumbers=d(.continuedPageNumbers,false); targetScriptLength=d(.targetScriptLength,120)

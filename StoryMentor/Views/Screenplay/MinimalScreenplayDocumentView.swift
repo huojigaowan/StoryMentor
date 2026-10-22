@@ -77,6 +77,10 @@ struct MinimalScreenplayDocumentView: View {
     @State private var isDocumentEdited = false
     @AppStorage("storymentor.screenplay.inspector") private var showsSidebar = false
     @State private var showingPasteConvertSheet = false
+    @State private var screenplayCommand: ScreenplayCommand?
+    @AppStorage("storymentor.screenplay.typewriter") private var typewriterScroll = false
+    @AppStorage("storymentor.screenplay.structure-lines") private var structureLines = false
+    @AppStorage("storymentor.screenplay.focus") private var focusMode = false
     @State private var conversionWarnings: [ScriptConversionWarning] = []
     @State private var conversionElements: [ScriptElementItem] = []
     @State private var lastSavedText = ""
@@ -133,6 +137,15 @@ struct MinimalScreenplayDocumentView: View {
                 applyConvertedScript(delivery, allowsEpisodeSplit: true)
             }
             .environment(aiSettings)
+        }
+        .sheet(item: $screenplayCommand) { command in
+            if let studioSession {
+                ScreenplayToolHost(
+                    command: command,
+                    context: ScreenplayToolContext(session: studioSession, controller: activeController),
+                    dismiss: { screenplayCommand = nil }
+                )
+            }
         }
         .inspector(isPresented: $showsCreativeInspector) {
             creativeInspector
@@ -221,7 +234,7 @@ struct MinimalScreenplayDocumentView: View {
             let scale = abs(requested - stablePaperScale) < 0.02 ? stablePaperScale : requested
             let paperView = screenplayPaper(zoom: scale)
             VStack(spacing: 0) {
-                if showsRuler {
+                if showsRuler && !focusMode {
                     ScreenplayInchRuler(zoom: scale,
                                         leftIndent: currentElementStyle.leftIndentInches,
                                         rightBoundary: currentElementStyle.rightBoundaryInches,
@@ -237,7 +250,9 @@ struct MinimalScreenplayDocumentView: View {
                 }
                 paperView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                documentStatus(zoom: scale)
+                if !focusMode {
+                    documentStatus(zoom: scale)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .onChange(of: requested) { _, next in
@@ -396,7 +411,8 @@ struct MinimalScreenplayDocumentView: View {
             zoomScale: zoom, isEditable: history == nil, showsInvisibleCharacters: showsInvisibles,
             studioSession: history == nil ? studioSession : nil,
             documentOptionsOverride: document, productionOptionsOverride: production,
-            sceneIDsOverride: sceneIDs, bottomOverlayInset: footerInset, paperColor: paperColor)
+            sceneIDsOverride: sceneIDs, bottomOverlayInset: footerInset, paperColor: paperColor,
+            typewriterScroll: typewriterScroll, showsStructureLines: structureLines)
     }
 
     /// One sheet of paper. While a trial is open, a second real editor bound to
@@ -507,7 +523,8 @@ struct MinimalScreenplayDocumentView: View {
                 suffixUTF16: projection.suffixUTF16, original: projection.original),
             onRefusedEdit: { desk.flash("试稿外的正文保持原样。要改那里，先“暂放”回到正文。") },
             bottomOverlayInset: footerInset,
-            paperColor: paperColor)
+            paperColor: paperColor,
+            typewriterScroll: typewriterScroll, showsStructureLines: structureLines)
     }
 
     private var paperColor: ScreenplayPaperColor {
@@ -1350,8 +1367,122 @@ struct MinimalScreenplayDocumentView: View {
             resetCurrentElementTypography: resetCurrentElementTypography,
             customizeElements: { showingElementSettings = true },
             polishSelection: openSelectionAssistant,
-            polishHistory: {}
+            polishHistory: {},
+            perform: { performScreenplayCommand($0) },
+            macros: studioSession?.documentOptions.macros ?? []
         )
+    }
+
+    /// 面板命令交给 sheet；直接命令在这里作用于光标或选区。
+    private func performScreenplayCommand(_ command: ScreenplayCommand) {
+        guard historicalRevision == nil, let session = studioSession, session.isCurrentDocument else { return }
+        if command.isSheet {
+            screenplayCommand = command
+            return
+        }
+        let controller = activeController
+        _ = controller.flushEditing()
+        let text = session.text
+        let selection = controller.selectedRange
+        let paragraphs = ScreenplayElementResolver.paragraphs(
+            in: text, assignments: session.paragraphAssignments, styles: session.workspace.elementStyles
+        )
+        switch command {
+        case .selectScene:
+            let scenes = ScreenplayScenes.split(paragraphs)
+            if let scene = ScreenplayScenes.sceneContaining(selection.location, in: scenes),
+               let range = ScreenplayScenes.range(of: scene) {
+                controller.selectRange(range)
+            }
+        case .caseChange(let mode):
+            guard selection.length > 0 else {
+                present(WorkbenchError.message("先选中要改大小写的文字。"))
+                return
+            }
+            let original = (text as NSString).substring(with: selection)
+            let changed = mode.apply(original)
+            guard changed != original else { return }
+            session.replace(range: selection, with: changed, title: mode.title)
+            controller.selectRange(NSRange(location: selection.location, length: (changed as NSString).length))
+        case .insertNote:
+            controller.applyElement(ScreenplayElementStyleID.note)
+        case .insertAlternateDialogue:
+            let value = text as NSString
+            let line = value.paragraphRange(for: NSRange(location: selection.location, length: 0))
+            // 插在当前段落末尾的换行之前，新的一行接在它后面。
+            var end = NSMaxRange(line)
+            if end > line.location, value.character(at: end - 1) == 0x0A { end -= 1 }
+            let picked = selection.length > 0 ? (text as NSString).substring(with: selection) : ""
+            session.replace(range: NSRange(location: end, length: 0), with: "\n【替代台词】" + picked, title: "替代台词")
+        case .rebuildSmartType:
+            var options = session.documentOptions
+            let scenes = ScreenplayScenes.split(paragraphs)
+            var entries = options.smartTypeEntries
+            entries["characters"] = ScreenplayReports.speakers(in: paragraphs)
+            entries["locations"] = uniqueValues(scenes.compactMap(\.location))
+            entries["times"] = uniqueValues(scenes.compactMap { $0.hasHeading ? sceneTime(in: $0.heading) : nil })
+            entries["transitions"] = uniqueValues(paragraphs.filter { $0.type == .transition }.map(\.text))
+            options.smartTypeEntries = entries
+            session.documentOptions = options
+        case .tagAllCharacters:
+            var production = session.productionOptions
+            let categoryID = production.tagCategories.first { $0.name == ProductionTagKind.castMember.rawValue }?.id
+                ?? production.tagCategories.first?.id
+            guard let categoryID else { return }
+            for name in ScreenplayReports.speakers(in: paragraphs)
+            where !production.tags.contains(where: { $0.linkedCharacter == name && $0.categoryID == categoryID }) {
+                production.tags.append(ProductionTag(name: name, categoryID: categoryID, linkedCharacter: name))
+            }
+            session.productionOptions = production
+            session.save()
+        case .setTextColor(let hex):
+            applyColorMark(selection, hex: hex, isText: true, session: session)
+        case .setHighlight(let hex):
+            applyColorMark(selection, hex: hex, isText: false, session: session)
+        case .addBookmark:
+            session.addBookmark()
+        case .insertMacro(let id):
+            guard let macro = session.documentOptions.macros.first(where: { $0.id == id }) else { return }
+            session.replace(range: selection, with: macro.text, title: "插入宏「\(macro.name)」")
+        default:
+            break
+        }
+    }
+
+    /// 给选区设置文字颜色或高亮色；hex 为 nil 时清除选区里这一类颜色。
+    private func applyColorMark(_ range: NSRange, hex: String?, isText: Bool, session: ScreenplayStudioSession) {
+        guard range.length > 0 else {
+            present(WorkbenchError.message("先选中要设置颜色的文字。"))
+            return
+        }
+        var production = session.productionOptions
+        production.colorMarks = production.colorMarks.compactMap { mark in
+            guard NSIntersectionRange(mark.range.nsRange, range).length > 0 else { return mark }
+            var copy = mark
+            if isText { copy.textColorHex = nil } else { copy.highlightHex = nil }
+            return copy.textColorHex == nil && copy.highlightHex == nil ? nil : copy
+        }
+        if let hex {
+            production.colorMarks.append(ProductionColorMark(
+                range: ProductionTextRange(range),
+                textColorHex: isText ? hex : nil,
+                highlightHex: isText ? nil : hex
+            ))
+        }
+        session.productionOptions = production
+        session.save()
+    }
+
+    private func uniqueValues(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// 场景标题里最后一段的时间词，例如“内. 候车室 - 清晨”的“清晨”。
+    private func sceneTime(in heading: String) -> String? {
+        guard let tail = heading.components(separatedBy: " - ").last?.trimmingCharacters(in: .whitespaces),
+              !tail.isEmpty, tail != heading else { return nil }
+        return tail
     }
 
     private var viewActions: ScreenplayViewActions {
@@ -1367,6 +1498,12 @@ struct MinimalScreenplayDocumentView: View {
             paperIsWhite: paperColor.isWhite,
             showPaperColors: showPaperColorPanel,
             resetPaperToWhite: resetPaperToWhite,
+            typewriterScroll: typewriterScroll,
+            setTypewriterScroll: { typewriterScroll = $0 },
+            structureLines: structureLines,
+            setStructureLines: { structureLines = $0 },
+            focusMode: focusMode,
+            setFocusMode: { focusMode = $0 }
         )
     }
 

@@ -279,7 +279,7 @@ struct DeepSeekClient: StoryAIProgressCompleting {
             throw error
         }
         if let traceStore, let recordID = result.recordID {
-            AIRequestTrace.finish(store: traceStore, id: recordID, status: "success")
+            AIRequestTrace.finish(store: traceStore, id: recordID, status: "success", responseModel: decoded.model)
         }
         return RawCompletion(
             content: normalized,

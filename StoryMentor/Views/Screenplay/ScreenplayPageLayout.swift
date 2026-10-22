@@ -131,6 +131,9 @@ struct ScreenplayProposalMarks: Equatable {
 }
 
 final class ScreenplayPaperTextView: NSTextView {
+    /// 结构线开关，由编辑器同步；画在页边，不影响排版。
+    var showsStructureLines = false
+
     // NSTextView's textLayoutManager reference is weak. Retain the content
     // network and its paragraph delegate for the lifetime of this editor.
     private var screenplayContentStorage: NSTextContentStorage?
@@ -601,6 +604,7 @@ final class ScreenplayPaperTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         drawGhostSuffix()
+        if showsStructureLines { drawStructureLines(dirtyRect) }
         if usesContinuousScroll, !showsDocumentInvisibles { return }
         guard textLayoutManager != nil, !string.isEmpty else { return }
         let origin = textContainerOrigin

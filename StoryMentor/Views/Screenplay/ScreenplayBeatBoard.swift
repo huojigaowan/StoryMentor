@@ -433,6 +433,8 @@ private struct ScreenplayBeatCard: View {
     private var selected: Bool { controller.selectedBeatID == beat.id }
     private var editing: Bool { focusedField != nil }
     private var isLifted: Bool { controller.draggingBeatID == beat.id }
+    /// 拖进大纲时卡片缩成横条大小，露出下面的落点框，作者才看得见会落在哪一页。
+    private var shrinksOntoOutline: Bool { isLifted && controller.timelineDropTarget != nil }
     private var isLinkTarget: Bool { controller.dragHoverBeatID == beat.id }
     private var frame: CGRect { resizeFrame ?? beat.boardFrame }
     /// Board points, so the edge stays about as wide on screen at any zoom.
@@ -513,6 +515,9 @@ private struct ScreenplayBeatCard: View {
         .gesture(cardPan)
         .overlay { resizeEdges }
         .shadow(color: .black.opacity(isLifted ? 0.35 : 0), radius: 12, y: 6)
+        .scaleEffect(shrinksOntoOutline ? 0.2 : 1, anchor: .topLeading)
+        .opacity(shrinksOntoOutline ? 0.85 : 1)
+        .animation(.easeOut(duration: 0.12), value: shrinksOntoOutline)
         .offset(x: frame.minX - beat.x + dragDelta.width, y: frame.minY - beat.y + dragDelta.height)
         .animation(isDragging ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: dragDelta)
         .zIndex(isLifted || isLinkTarget || resizeFrame != nil || editing ? 3 : 0)

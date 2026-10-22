@@ -29,7 +29,7 @@ enum LogicAuditService {
                 .precomposedStringWithCompatibilityMapping
         case "docx": text = try DocxReader.readText(from: url)
         case "fdx": text = try FinalDraftXMLImporter.parse(data: Data(contentsOf: url)).fountainText
-        default: text = try String(contentsOf: url, encoding: .utf8)
+        default: text = try decodePlainText(Data(contentsOf: url))
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw WorkbenchError.message("未提取到文字。扫描 PDF 需先 OCR 后导入。")
@@ -37,6 +37,21 @@ enum LogicAuditService {
         guard text.count <= characterLimit else { throw WorkbenchError.message("文稿超过 \(characterLimit) 字，请先拆开再导入。") }
         return text
     }
+    /// 纯文本：UTF-8（可带 BOM）、UTF-16，或国内常见的 GB18030（旧的中文 TXT 多是这种编码）。
+    static func decodePlainText(_ data: Data) throws -> String {
+        let decoded: String?
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+            decoded = String(data: data, encoding: .utf16)
+        } else if let utf8 = String(data: data, encoding: .utf8) {
+            decoded = utf8
+        } else {
+            let gb = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+            decoded = String(data: data, encoding: String.Encoding(rawValue: gb))
+        }
+        guard let text = decoded else { throw WorkbenchError.message("无法识别文件编码，请另存为 UTF-8 后再导入。") }
+        return text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+    }
+
     static func input(source: String, rules: String) -> String {
         """
         作者指定铁律（清算不可推翻）：

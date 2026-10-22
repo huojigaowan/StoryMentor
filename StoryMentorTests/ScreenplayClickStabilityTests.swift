@@ -46,9 +46,9 @@ struct ScreenplayClickStabilityTests {
         #expect(!coordinator.configureStudio())
     }
 
-    @Test(arguments: [ScreenplayPlanningMode.script, ScreenplayPlanningMode.split])
-    func clickingAnywhereOnALongPaperLeavesTheTextWhereItWas(mode: ScreenplayPlanningMode) async throws {
-        let page = try ScreenplayPageHarness(text: Self.screenplay(scenes: 40), mode: mode)
+    @Test(arguments: [ScreenplaySplitAxis.off, ScreenplaySplitAxis.vertical])
+    func clickingAnywhereOnALongPaperLeavesTheTextWhereItWas(splitAxis: ScreenplaySplitAxis) async throws {
+        let page = try ScreenplayPageHarness(text: Self.screenplay(scenes: 40), mode: .script, splitAxis: splitAxis)
         defer { page.close() }
         await page.waitForPage()
         let paper = try #require(page.paper)
@@ -71,7 +71,7 @@ struct ScreenplayClickStabilityTests {
                 let visible = scroll.contentView.bounds
                 page.click(paperPoint: NSPoint(x: paper.bounds.midX, y: visible.minY + visible.height * fraction))
                 await page.settle(0.6)
-                let label = "\(mode.rawValue) depth \(Int(depth)) click at \(fraction)"
+                let label = "\(splitAxis.rawValue) depth \(Int(depth)) click at \(fraction)"
                 #expect(edits.count == 0, "\(label): the click rewrote the text storage \(edits.count) times")
                 #expect(abs(scroll.contentView.bounds.origin.y - originBefore) < 1, "\(label): the view scrolled")
                 let after = before.whereItIsNow(in: page)

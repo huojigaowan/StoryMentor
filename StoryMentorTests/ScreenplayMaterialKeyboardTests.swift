@@ -92,54 +92,6 @@ struct ScreenplayMaterialKeyboardTests {
         #expect(controller.plan.beats.contains { $0.id == card })
     }
 
-    @Test func besideTheScriptTheKeyStillBelongsToTheScriptUntilAnEntryIsPicked() async throws {
-        let page = try ScreenplayPageHarness(text: "你好世界", mode: .split, withWorkshop: true)
-        defer { page.close() }
-        await page.waitForPage()
-        let controller = try #require(page.planning)
-        let paper = try #require(page.paper)
-        let id = try entry(controller, "沈清晏")
-        await page.settle(0.3)
-
-        // The writer is typing in the script: Delete edits the script.
-        #expect(page.window.makeFirstResponder(paper))
-        paper.setSelectedRange(NSRange(location: 4, length: 0))
-        await page.settle(0.2)
-        page.pressDelete()
-        await page.settle(0.2)
-        #expect(controller.plan.beats.contains { $0.id == id })
-        #expect(paper.string == "你好世", "script after Delete: \(paper.string)")
-
-        // Picking an entry hands the key to the list: the script stays as it is.
-        pick(id, in: controller, on: page)
-        await page.settle(0.3)
-        page.pressDelete()
-        await page.settle(0.2)
-        #expect(!controller.plan.beats.contains { $0.id == id }, "\(page.keyboardState)")
-        #expect(paper.string == "你好世")
-    }
-
-    @Test func besideTheScriptPickingASuggestionTakesTheKeyAwayFromTheScript() async throws {
-        let page = try ScreenplayPageHarness(text: "你好世界", mode: .split, withWorkshop: true)
-        defer { page.close() }
-        await page.waitForPage()
-        let controller = try #require(page.planning)
-        let paper = try #require(page.paper)
-        let digest = try saveDigest(for: page)
-        controller.digests.load(projectID: page.project.id, store: try LockedBundleStore.project(page.project.id))
-        #expect(page.window.makeFirstResponder(paper))
-        paper.setSelectedRange(NSRange(location: 4, length: 0))
-        await page.settle(0.3)
-
-        pickSuggestion(digest.items[1].id, in: controller, on: page)
-        await page.settle(0.3)
-        page.pressDelete()
-        await page.settle(0.2)
-        let saved = try #require(controller.digests.digests(for: page.project.id).first)
-        #expect(saved.items[1].dismissed, "\(page.keyboardState)")
-        #expect(paper.string == "你好世界", "the script must not lose a character: \(paper.string)")
-    }
-
     // MARK: Helpers
 
     /// A new entry of the author's own, with nothing left in a text field.

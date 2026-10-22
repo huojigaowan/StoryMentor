@@ -9,6 +9,10 @@ nonisolated struct AIRequestTraceMetadata: Codable, Sendable {
     let endpoint: String
     var status: String
     var error: String?
+    /// 服务端返回的模型名。请求模型和响应模型可能不同（例如别名解析到具体版本），两者都记。
+    var responseModel: String?
+    /// 响应或失败的时间；请求开始时间是 `createdAt`。
+    var finishedAt: Date?
 }
 
 nonisolated struct AIRequestTraceSnapshot: Sendable {
@@ -61,9 +65,9 @@ nonisolated enum AIRequestTrace {
                   endpoint: endpoint, body: body).id
     }
 
-    static func finish(store: LockedBundleStore, id: UUID, status: String, error: String? = nil) {
+    static func finish(store: LockedBundleStore, id: UUID, status: String, error: String? = nil, responseModel: String? = nil) {
         guard let metadataURL = try? store.url("research/requests/\(id.uuidString)/metadata.json") else { return }
-        finish(metadataURL: metadataURL, status: status, error: error)
+        finish(metadataURL: metadataURL, status: status, error: error, responseModel: responseModel)
     }
 
     static func latest(store: LockedBundleStore) throws -> AIRequestTraceSnapshot? {
@@ -104,10 +108,12 @@ nonisolated enum AIRequestTrace {
     }
 
     private struct Latest: Codable { let id: UUID }
-    private static func finish(metadataURL: URL, status: String, error: String?) {
+    private static func finish(metadataURL: URL, status: String, error: String?, responseModel: String? = nil) {
         guard var metadata = try? JSONDecoder().decode(AIRequestTraceMetadata.self, from: Data(contentsOf: metadataURL)) else { return }
         metadata.status = status
         metadata.error = error
+        metadata.responseModel = responseModel ?? metadata.responseModel
+        metadata.finishedAt = .now
         try? write(metadata, to: metadataURL)
     }
     private static func write(_ value: some Encodable, to url: URL) throws {

@@ -9,8 +9,8 @@
 | `AI/` | 模型客户端、网页桥、提示组装（`PromptAssembler`）、创作上下文预算（`CreativeWritingContext`）、设置存储 |
 | `Services/CreativeSession/` | 一个文档上的创作会话：范围捕获、请求、手改、候选与元素草稿存储、原生采用提交 |
 | `Services/Authoring/` | `ProposalProjection`：试稿投影、差异块、元素偏移映射 |
-| `Services/` | Fountain 解析与格式化、FDX、版本存储、项目持久化、导出、故事记忆、资料快照（`StoryMaterialCatalog`）、资料版本（`MaterialHistoryStore`）、资料试写（`MaterialWritingService`、`MaterialTrialSession`）、正文整理（`StoryDigestService`、`StoryDigestCoordinator`）、导入原稿读进资料（`ScriptMaterialImport`；`ScriptIntake` 读文件、拆集、放进空白正文）、分集增删改号（`StoryEpisodeStore`）、旧工作坊服务 |
-| `Views/Screenplay/` | 剧本编辑器（`FountainTextEditor`、纸面布局与几何、纸张颜色与颜色面板 `ScreenplayPaperColor`；Tab/Return 规则、智能输入和浮动选择面板在 `ScreenplaySmartType`）、主编辑页、资料目录、资料纸面（`ScreenplayPlanningDetail`、`MaterialTextView`）与正文整理界面、节拍板（`ScreenplayBeatBoard`，网格 `ScreenplayBeatBoardLayout`）、大纲编辑器（`ScreenplayEpisodeTimeline`：尺寸 `ScreenplayTimelineLayout`、配色 `ScreenplayPlanningPalette`，正文行的场景页数 `ScreenplayOutlineScript`） |
+| `Services/` | 文本工具（查找、改名、报告、格式检查、行级对比 `ScreenplayTextTools`）、打印版渲染与分页（`ScreenplayPrintRenderer`）、试稿程序校验（`CreativeOutputChecks`）、Fountain 解析与格式化、FDX、版本存储、项目持久化、导出、故事记忆、资料快照（`StoryMaterialCatalog`）、资料版本（`MaterialHistoryStore`）、资料试写（`MaterialWritingService`、`MaterialTrialSession`）、正文整理（`StoryDigestService`、`StoryDigestCoordinator`）、导入原稿读进资料（`ScriptMaterialImport`；`ScriptIntake` 读文件、拆集、放进空白正文）、分集增删改号（`StoryEpisodeStore`）、旧工作坊服务 |
+| `Views/Screenplay/` | 工具面板与宿主（`ScreenplayToolSheets`，菜单命令 `ScreenplayCommand`）、分屏与概览（`ScreenplayViewModes`）、剧本编辑器（`FountainTextEditor`、纸面布局与几何、纸张颜色与颜色面板 `ScreenplayPaperColor`；Tab/Return 规则、智能输入和浮动选择面板在 `ScreenplaySmartType`）、主编辑页、资料目录、资料纸面（`ScreenplayPlanningDetail`、`MaterialTextView`）与正文整理界面、节拍板（`ScreenplayBeatBoard`，网格 `ScreenplayBeatBoardLayout`）、大纲编辑器（`ScreenplayEpisodeTimeline`：尺寸 `ScreenplayTimelineLayout`、配色 `ScreenplayPlanningPalette`，正文行的场景页数 `ScreenplayOutlineScript`） |
 | `Views/Authoring/` | 试一笔输入条、试稿操作条、`AuthoringDesk` 展示状态 |
 | `Views/Creative/`、`Views/Workspace/`、`Views/Settings/` | 依据与讨论、故事记忆、工作区与新建项目、设置 |
 

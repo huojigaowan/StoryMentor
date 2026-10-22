@@ -26,6 +26,36 @@ struct WorkspaceCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
                     .disabled(planning == nil)
             }
+            Menu("分屏") {
+                ForEach(ScreenplaySplitAxis.allCases) { axis in
+                    Button(axis.title) { planning?.setSplitAxis(axis) }
+                }
+            }
+            .disabled(planning?.mode != .script)
+            Button(planning?.overview == .scenes ? "关闭场景视图" : "场景视图") {
+                planning?.setOverview(planning?.overview == .scenes ? .off : .scenes)
+            }
+            .disabled(planning?.mode != .script)
+            Button(planning?.overview == .cards ? "关闭索引卡视图" : "索引卡视图") {
+                planning?.setOverview(planning?.overview == .cards ? .off : .cards)
+            }
+            .disabled(planning?.mode != .script)
+            Toggle("打字机滚动", isOn: Binding(
+                get: { script?.typewriterScroll ?? false },
+                set: { script?.setTypewriterScroll($0) }
+            ))
+            .disabled(script == nil)
+            Toggle("结构线", isOn: Binding(
+                get: { script?.structureLines ?? false },
+                set: { script?.setStructureLines($0) }
+            ))
+            .disabled(script == nil)
+            Toggle("专注模式", isOn: Binding(
+                get: { script?.focusMode ?? false },
+                set: { script?.setFocusMode($0) }
+            ))
+            .disabled(script == nil)
+            Divider()
             Button("新建节拍…") { planning?.newBeat() }
                 .keyboardShortcut("b", modifiers: [.command, .option])
                 .disabled(planning == nil)

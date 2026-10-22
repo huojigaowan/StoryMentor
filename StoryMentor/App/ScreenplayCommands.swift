@@ -48,6 +48,9 @@ struct ScreenplayFocusedActions {
     let customizeElements: () -> Void
     let polishSelection: () -> Void
     let polishHistory: () -> Void
+    /// 文档工具（查找、打印、报告……）的统一入口。
+    let perform: (ScreenplayCommand) -> Void
+    let macros: [ScreenplayMacro]
 
     init(
         canEdit: Bool,
@@ -87,7 +90,9 @@ struct ScreenplayFocusedActions {
         toggleCurrentElementUppercase: @escaping () -> Void = {},
         resetCurrentElementTypography: @escaping () -> Void = {},
         customizeElements: @escaping () -> Void = {},
-        polishSelection: @escaping () -> Void = {}, polishHistory: @escaping () -> Void = {}
+        polishSelection: @escaping () -> Void = {}, polishHistory: @escaping () -> Void = {},
+        perform: @escaping (ScreenplayCommand) -> Void = { _ in },
+        macros: [ScreenplayMacro] = []
     ) {
         self.canEdit = canEdit
         self.canPolishSelection = canPolishSelection
@@ -128,6 +133,8 @@ struct ScreenplayFocusedActions {
         self.customizeElements = customizeElements
         self.polishSelection = polishSelection
         self.polishHistory = polishHistory
+        self.perform = perform
+        self.macros = macros
     }
 }
 
@@ -195,6 +202,90 @@ struct ScreenplayCommands: Commands {
             Button("导出本集 PDF…") { actions?.exportPDF() }
                 .disabled(actions == nil)
             Button("导出整剧 PDF 交付…") { actions?.exportProjectPDF() }
+                .disabled(actions == nil)
+
+            Divider()
+            Button("打印选项与预览…") { actions?.perform(.print) }
+                .keyboardShortcut("p", modifiers: [.command])
+                .disabled(actions == nil)
+            Button("标题页…") { actions?.perform(.titlePage) }
+                .disabled(actions == nil)
+            Button("水印…") { actions?.perform(.watermark) }
+                .disabled(actions == nil)
+            Divider()
+            Button("存为版本快照…") { actions?.perform(.saveVersion) }
+                .disabled(actions == nil)
+            Button("稿件比较…") { actions?.perform(.compareVersion) }
+                .disabled(actions == nil)
+        }
+
+        // 编辑：查找、跳转、选场、改名、跟踪、书签、宏。
+        CommandGroup(after: .textEditing) {
+            Button("查找与替换…") { actions?.perform(.find) }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+                .disabled(actions == nil)
+            Button("跳转到…") { actions?.perform(.goTo) }
+                .keyboardShortcut("g", modifiers: [.command])
+                .disabled(actions == nil)
+            Button("选择这一场") { actions?.perform(.selectScene) }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+            Divider()
+            Button("角色全局改名…") { actions?.perform(.renameCharacter) }
+                .disabled(actions == nil)
+            Button("跟踪更改…") { actions?.perform(.trackChanges) }
+                .disabled(actions == nil)
+            Button("添加书签") { actions?.perform(.addBookmark) }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+            Button("书签…") { actions?.perform(.bookmarks) }
+                .disabled(actions == nil)
+            Menu("宏") {
+                ForEach(actions?.macros ?? []) { macro in
+                    Button(macro.name) { actions?.perform(.insertMacro(macro.id)) }
+                }
+                Divider()
+                Button("管理宏…") { actions?.perform(.macros) }
+                    .disabled(actions == nil)
+            }
+            .disabled(actions == nil)
+        }
+
+        // 插入：注释、替代台词、无对白人物、文档标签。
+        CommandMenu("插入") {
+            Button("剧本注释") { actions?.perform(.insertNote) }
+                .disabled(actions == nil)
+            Button("替代台词") { actions?.perform(.insertAlternateDialogue) }
+                .disabled(actions == nil)
+            Divider()
+            Button("无对白人物…") { actions?.perform(.nonSpeaking) }
+                .disabled(actions == nil)
+            Button("文档标签…") { actions?.perform(.documentLabel) }
+                .disabled(actions == nil)
+        }
+
+        // 工具：报告、检查、长度、人名库、分场打印、标签与智能输入。
+        CommandMenu("工具") {
+            Menu("报告") {
+                ForEach(ScreenplayReportKind.allCases) { kind in
+                    Button(kind.title) { actions?.perform(.report(kind)) }
+                }
+            }
+            .disabled(actions == nil)
+            Button("格式助手…") { actions?.perform(.formatAssistant) }
+                .disabled(actions == nil)
+            Button("拼写检查…") { actions?.perform(.spelling) }
+                .disabled(actions == nil)
+            Button("目标长度…") { actions?.perform(.targetLength) }
+                .disabled(actions == nil)
+            Button("中文人名库…") { actions?.perform(.nameDatabase) }
+                .disabled(actions == nil)
+            Divider()
+            Button("角色分场打印…") { actions?.perform(.characterBreakdown) }
+                .disabled(actions == nil)
+            Button("全部人物标签") { actions?.perform(.tagAllCharacters) }
+                .disabled(actions == nil)
+            Button("重建智能输入列表") { actions?.perform(.rebuildSmartType) }
                 .disabled(actions == nil)
         }
 
@@ -295,6 +386,33 @@ struct ScreenplayCommands: Commands {
                 )
             }
             .disabled(editor?.canFormatCurrentElement != true)
+
+            Divider()
+
+            Menu("大小写") {
+                ForEach(ScreenplayCaseTransform.allCases) { mode in
+                    Button(mode.title) { actions?.perform(.caseChange(mode)) }
+                }
+            }
+            .disabled(actions == nil)
+            Menu("文字颜色") {
+                ForEach(ScreenplayColorChoice.text, id: \.hex) { choice in
+                    Button(choice.name) { actions?.perform(.setTextColor(choice.hex)) }
+                }
+                Divider()
+                Button("清除文字颜色") { actions?.perform(.setTextColor(nil)) }
+            }
+            .disabled(actions == nil)
+            Menu("高亮色") {
+                ForEach(ScreenplayColorChoice.highlight, id: \.hex) { choice in
+                    Button(choice.name) { actions?.perform(.setHighlight(choice.hex)) }
+                }
+                Divider()
+                Button("清除高亮色") { actions?.perform(.setHighlight(nil)) }
+            }
+            .disabled(actions == nil)
+            Button("人物高亮…") { actions?.perform(.highlightCharacters) }
+                .disabled(actions == nil)
 
             Divider()
 

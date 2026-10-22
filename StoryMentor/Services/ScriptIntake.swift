@@ -61,8 +61,9 @@ enum ScriptIntake {
     }
 
     static var contentTypes: [UTType] {
-        var types: [UTType] = [.plainText, .pdf, .fountainScript, .finalDraftDocument]
-        for ext in ["md", "txt", "fountain", "docx"] {
+        // 文本类型要列全：NSOpenPanel 会把类型不在列表里的文件置灰，txt 与 md 常被这样误判。
+        var types: [UTType] = [.plainText, .text, .utf8PlainText, .utf16PlainText, .markdown, .pdf, .fountainScript, .finalDraftDocument]
+        for ext in ["md", "markdown", "txt", "fountain", "docx", "fdx"] {
             if let type = UTType(filenameExtension: ext) { types.append(type) }
         }
         return types

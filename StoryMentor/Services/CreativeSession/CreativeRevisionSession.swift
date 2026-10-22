@@ -21,6 +21,18 @@ final class CreativeRevisionSession: StrokeRequestOwner {
     private(set) var progressMessage = ""
     private(set) var errorMessage = ""
     private(set) var statusMessage = ""
+
+    /// 试稿生成后的程序核对结果，接在状态提示后面；没有问题时为空。
+    private func checkNote(for instruction: String) -> String {
+        let findings = CreativeOutputChecks.findings(
+            candidate: candidateDraft,
+            original: originalText,
+            sourceText: sourceDocuments.map(\.text).joined(separator: "\n"),
+            instruction: instruction
+        )
+        guard !findings.isEmpty else { return "" }
+        return " 请核对：" + findings.map { CreativeOutputChecks.sanitize($0.message) }.joined(separator: " ")
+    }
     private(set) var sourceHasChanged = false
     private(set) var contextRecord: CreativeSessionContextRecord?
     private(set) var discussionRecord: CreativeSessionContextRecord?
@@ -449,7 +461,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                         self.discussionRecord = nil
                         self.discussionReadDocumentIDs = readIDs
                         self.candidateDraft = self.branch?.activeRevision?.candidateText ?? ""
-                        self.statusMessage = "试写已保存。可以直接手改，或接着提出下一笔要求。"
+                        self.statusMessage = "试写已保存。可以直接手改，或接着提出下一笔要求。" + self.checkNote(for: instruction)
                     } else {
                         let readIDs = Self.readDocumentIDs(response.readDocumentIDs, continuing: requestBranch)
                             .union(discussionDependencies)

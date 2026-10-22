@@ -5,7 +5,8 @@ enum ScreenplayPlanningMode: String, CaseIterable, Identifiable {
     /// `board` is the 资料 page; its stored value predates the name. The beat
     /// board and timeline got their own page with a new value, so a saved
     /// choice still opens the page it opened before.
-    case script = "剧本", board = "节拍板", plan = "节拍规划", split = "并排"
+    /// 旧版的“并排”页已去掉，改为正文页上的分屏（`ScreenplaySplitAxis`）。
+    case script = "剧本", board = "节拍板", plan = "节拍规划"
     var id: String { rawValue }
     /// Keep stored values stable while the workspace names follow the manuscript-first flow.
     var displayTitle: String {
@@ -13,16 +14,38 @@ enum ScreenplayPlanningMode: String, CaseIterable, Identifiable {
         case .script: "正文"
         case .board: "资料"
         case .plan: "节拍板"
-        case .split: "并排"
         }
     }
     /// The script stays mounted but hidden on these pages.
     var hidesScript: Bool { self == .board || self == .plan }
 }
 
+/// 正文页分屏：水平是上下两栏，垂直是左右两栏。第二栏是同一集正文的只读参考。
+enum ScreenplaySplitAxis: String, CaseIterable, Identifiable {
+    case off, horizontal, vertical
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .off: "关闭分屏"
+        case .horizontal: "水平分屏（上下）"
+        case .vertical: "垂直分屏（左右）"
+        }
+    }
+}
+
+/// 正文页上的概览：场景视图与索引卡视图，只读，点一场即回到正文定位。
+enum ScreenplayOverview: String, CaseIterable, Identifiable {
+    case off, scenes, cards
+    var id: String { rawValue }
+}
+
 struct ScreenplayPlanningActions {
     var mode: ScreenplayPlanningMode
     var setMode: (ScreenplayPlanningMode) -> Void
+    var splitAxis: ScreenplaySplitAxis
+    var setSplitAxis: (ScreenplaySplitAxis) -> Void
+    var overview: ScreenplayOverview
+    var setOverview: (ScreenplayOverview) -> Void
     var newBeat: () -> Void
     /// Final Draft's 显示/隐藏大纲编辑器 over the beat board.
     var outlineHidden: Bool
@@ -53,15 +76,19 @@ struct ScreenplayPlanningWorkspace<Editor: View>: View {
     @AppStorage("storymentor.planning.mode") private var modeRaw = ScreenplayPlanningMode.script.rawValue
     @AppStorage("storymentor.planning.split-ratio") private var splitRatio = 0.66
     @AppStorage("storymentor.outline.hidden") private var outlineHidden = false
+    @AppStorage("storymentor.planning.split-axis") private var splitAxisRaw = ScreenplaySplitAxis.off.rawValue
+    @AppStorage("storymentor.screenplay.overview") private var overviewRaw = ScreenplayOverview.off.rawValue
     @State private var ratioAtDragStart: Double?
     @Environment(\.scenePhase) private var scenePhase
     let isVisible: Bool
     let workshop: WorkshopSession?
     let requestedBeatID: UUID?
+    let session: ScreenplayStudioSession
     let editor: Editor
 
     init(session: ScreenplayStudioSession, workshop: WorkshopSession? = nil, requestedBeatID: UUID? = nil,
          isVisible: Bool, @ViewBuilder editor: () -> Editor) {
+        self.session = session
         // SwiftUI builds this struct again on every update of the page, and only
         // the first controller is kept. Building a controller reads the plan from
         // disk and registers it with the session, so a new one per update would
@@ -75,6 +102,10 @@ struct ScreenplayPlanningWorkspace<Editor: View>: View {
     }
 
     private var mode: ScreenplayPlanningMode { ScreenplayPlanningMode(rawValue: modeRaw) ?? .script }
+    private var splitAxis: ScreenplaySplitAxis {
+        get { ScreenplaySplitAxis(rawValue: splitAxisRaw) ?? .off }
+    }
+    private var overview: ScreenplayOverview { ScreenplayOverview(rawValue: overviewRaw) ?? .off }
 
     private var boardCommandController: ScreenplayPlanningController? {
         guard isVisible, controller.activeTextBeatID == nil else { return nil }
@@ -88,30 +119,37 @@ struct ScreenplayPlanningWorkspace<Editor: View>: View {
     private var beatDeleteArmed: Bool {
         guard boardCommandController != nil else { return false }
         switch mode {
-        case .board, .split: return controller.hasDeletableMaterialSelection
+        case .board: return controller.hasDeletableMaterialSelection
         case .plan: return controller.selectedBeatID != nil || controller.selectedConnectionID != nil
         case .script: return false
         }
     }
 
+    /// 分屏：第一栏是可编辑的正文，第二栏是同一集正文的只读参考。
     private var splitColumns: some View {
         GeometryReader { geometry in
-            let ratio = min(0.74, max(0.52, splitRatio))
-            let width = max(1, geometry.size.width)
-            HStack(spacing: 0) {
+            let vertical = splitAxis == .vertical
+            let ratio = min(0.74, max(0.3, splitRatio))
+            let length = max(1, vertical ? geometry.size.width : geometry.size.height)
+            let stack = vertical
+                ? AnyLayout(HStackLayout(spacing: 0))
+                : AnyLayout(VStackLayout(spacing: 0))
+            stack {
                 scriptSurface
                     .environment(\.screenplayForceFitWidth, true)
-                    .frame(width: width * ratio)
-                Rectangle().fill(.quaternary).frame(width: 5)
-                    .overlay { Capsule().fill(.secondary.opacity(0.45)).frame(width: 2, height: 28) }
+                    .frame(width: vertical ? length * ratio : nil, height: vertical ? nil : length * ratio)
+                Rectangle().fill(.quaternary)
+                    .frame(width: vertical ? 5 : nil, height: vertical ? nil : 5)
+                    .overlay { Capsule().fill(.secondary.opacity(0.45)).frame(width: vertical ? 2 : 28, height: vertical ? 28 : 2) }
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 1).onChanged { value in
                         if ratioAtDragStart == nil { ratioAtDragStart = splitRatio }
-                        splitRatio = min(0.74, max(0.52, (ratioAtDragStart ?? splitRatio) + value.translation.width / width))
+                        let delta = vertical ? value.translation.width : value.translation.height
+                        splitRatio = min(0.74, max(0.3, (ratioAtDragStart ?? splitRatio) + delta / length))
                     }.onEnded { _ in ratioAtDragStart = nil })
-                    .help("左右拖动调整正文和资料的宽度")
-                    .accessibilityLabel("调整并排宽度")
-                ScreenplayMaterialShelf(controller: controller, packed: true)
+                    .help("拖动调整两栏的大小")
+                    .accessibilityLabel("调整分屏大小")
+                ScreenplayReferencePane(session: session)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -119,8 +157,14 @@ struct ScreenplayPlanningWorkspace<Editor: View>: View {
 
     private var scriptSurface: some View {
         ZStack {
-            editor.opacity(mode.hidesScript ? 0 : 1).allowsHitTesting(!mode.hidesScript)
-                .accessibilityHidden(mode.hidesScript)
+            let hidesEditor = mode.hidesScript || overview != .off
+            editor.opacity(hidesEditor ? 0 : 1).allowsHitTesting(!hidesEditor)
+                .accessibilityHidden(hidesEditor)
+            if mode == .script, overview != .off {
+                ScreenplayOverviewView(session: session, kind: overview) {
+                    overviewRaw = ScreenplayOverview.off.rawValue
+                }
+            }
             if mode == .board { ScreenplayMaterialShelf(controller: controller) }
             if mode == .plan {
                 // The board comes after the outline so a card lifted from it
@@ -141,7 +185,7 @@ struct ScreenplayPlanningWorkspace<Editor: View>: View {
         // Keep TextKit mounted on the 资料 and 节拍板 pages so page slices and
         // flushes still target the live editor. Script body is edited only there.
         Group {
-            if mode == .split {
+            if mode == .script, splitAxis != .off {
                 splitColumns
             } else {
                 scriptSurface
@@ -153,6 +197,11 @@ struct ScreenplayPlanningWorkspace<Editor: View>: View {
             ScreenplayBeatEditor(controller: controller, beat: beat)
         }
         .task {
+            // 旧版“并排”页的存值迁移为正文页的垂直分屏。
+            if modeRaw == "并排" {
+                modeRaw = ScreenplayPlanningMode.script.rawValue
+                splitAxisRaw = ScreenplaySplitAxis.vertical.rawValue
+            }
             controller.workshop = workshop
             controller.retireLocks()
             controller.synchronizeWorkshop()
@@ -179,6 +228,10 @@ struct ScreenplayPlanningWorkspace<Editor: View>: View {
         .focusedSceneValue(\.screenplayPlanningActions, isVisible ? ScreenplayPlanningActions(
             mode: mode,
             setMode: { modeRaw = $0.rawValue },
+            splitAxis: splitAxis,
+            setSplitAxis: { splitAxisRaw = $0.rawValue },
+            overview: overview,
+            setOverview: { overviewRaw = $0.rawValue },
             newBeat: {
                 modeRaw = ScreenplayPlanningMode.plan.rawValue
                 controller.addBeat()
@@ -223,7 +276,7 @@ struct ScreenplayPlanningWorkspace<Editor: View>: View {
     /// board is deleted. Both undo with ⌘Z.
     private func deleteKeyboardSelection() {
         switch mode {
-        case .board, .split:
+        case .board:
             // A locked entry stays; say so the way the system does.
             switch controller.deleteSelectedMaterial() {
             case .locked, .partlyLocked: NSSound.beep()

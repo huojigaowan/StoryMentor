@@ -228,6 +228,10 @@ struct StoryDigestClusterDetail: View {
                             Text(entry.episodeLabel + (entry.isStale ? " · 正文已改" : ""))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(entry.isStale ? Color.orange : Color.secondary)
+                            // 事实有正文原句作依据；推断没有，只是 AI 的归纳。
+                            Text(entry.quote == nil ? "推断 · 没有正文原句" : "事实 · 有正文原句")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(entry.quote == nil ? Color.orange : Color.secondary)
                             Text(verbatim: entry.text).font(.system(size: 14)).lineSpacing(5).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let quote = entry.quote {
@@ -278,6 +282,9 @@ struct StoryDigestConflictDetail: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    Text(entry.quote == nil ? "推断 · 没有正文原句" : "事实 · 有正文原句")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(entry.quote == nil ? Color.orange : Color.secondary)
                     Text(verbatim: entry.text).font(.system(size: 14)).lineSpacing(5).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let quote = entry.quote {

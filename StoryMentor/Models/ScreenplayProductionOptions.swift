@@ -68,6 +68,14 @@ struct ProductionRevisionMark: Codable, Hashable {
     var revisionSetID: UUID
 }
 
+/// 文字颜色与高亮色：按文字范围记录，编辑时随正文偏移。
+struct ProductionColorMark: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var range: ProductionTextRange
+    var textColorHex: String?
+    var highlightHex: String?
+}
+
 struct ProductionOmittedScene: Codable, Hashable {
     var sceneID: UUID?
     var headingFingerprint: String
@@ -130,6 +138,7 @@ struct ScreenplayProductionOptions: Codable, Hashable {
     var showPageColors = true
     var revisionMarks: [ProductionRevisionMark] = []
     var lockedPages: [ProductionLockedPage] = []
+    var colorMarks: [ProductionColorMark] = []
     var tagsMode = false
     var tagCategories: [ProductionTagCategory] = ProductionTagKind.allCases.map {
         ProductionTagCategory(name: $0.rawValue)
@@ -148,7 +157,7 @@ struct ScreenplayProductionOptions: Codable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, numbering, sceneNumbers, numberedElements, omittedScenes, revisionSets,
              activeRevisionSetID, revisionMode, revisionDisplay, showPageColors,
-             revisionMarks, lockedPages, tagsMode, tagCategories, tags
+             revisionMarks, lockedPages, colorMarks, tagsMode, tagCategories, tags
     }
 
     init(from decoder: Decoder) throws {
@@ -165,6 +174,7 @@ struct ScreenplayProductionOptions: Codable, Hashable {
         showPageColors = try c.decodeIfPresent(Bool.self, forKey: .showPageColors) ?? true
         revisionMarks = try c.decodeIfPresent([ProductionRevisionMark].self, forKey: .revisionMarks) ?? []
         lockedPages = try c.decodeIfPresent([ProductionLockedPage].self, forKey: .lockedPages) ?? []
+        colorMarks = try c.decodeIfPresent([ProductionColorMark].self, forKey: .colorMarks) ?? []
         tagsMode = try c.decodeIfPresent(Bool.self, forKey: .tagsMode) ?? false
         tagCategories = try c.decodeIfPresent([ProductionTagCategory].self, forKey: .tagCategories) ?? ProductionTagKind.allCases.map { ProductionTagCategory(name: $0.rawValue) }
         tags = try c.decodeIfPresent([ProductionTag].self, forKey: .tags) ?? []
