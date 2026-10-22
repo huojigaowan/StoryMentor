@@ -95,8 +95,7 @@ private struct TrialPaperPreview: View {
                     .background(ScreenplayEditorPalette.page)
                 ProposalActionBar(desk: desk, session: session,
                                   changeCount: projection.hunks(candidate: session.candidateDraft).count,
-                                  canKeepOnlyHere: true, onKeep: {}, onKeepOnlyHere: {}, onTryAnother: {},
-                                  onSendFollowup: {}, onSetAside: {}, onDiscuss: {}, onRetryFromCurrent: {})
+                                  canKeepOnlyHere: true, onKeep: {}, onKeepOnlyHere: {}, onSetAside: {})
                     .padding(.horizontal, 24).padding(.bottom, 14)
             } else {
                 Text(session.errorMessage.isEmpty ? "预览数据不可用" : session.errorMessage)

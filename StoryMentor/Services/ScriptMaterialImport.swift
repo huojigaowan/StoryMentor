@@ -44,6 +44,7 @@ enum ScriptMaterialImport {
         case genre, premise, synopsis, outline, theme, world, relationships, characters, episodes, ending
         /// A heading the source has that none of the above names.
         case other(String)
+        case typed(WorkshopArea)
 
         var area: WorkshopArea {
             switch self {
@@ -58,6 +59,7 @@ enum ScriptMaterialImport {
             case .episodes: .outline
             case .ending: .ending
             case .other: .events
+            case .typed(let area): area
             }
         }
     }
@@ -65,15 +67,28 @@ enum ScriptMaterialImport {
     /// Checked in order, so 分集梗概 is not read as 梗概, nor 人物关系 as 人物.
     private static let sectionKeywords: [(Section, [String])] = [
         (.episodes, ["分集梗概", "分集大纲", "分集剧情", "分集简介", "分集概要", "分集故事", "每集梗概", "每集大纲", "分集"]),
-        (.relationships, ["人物关系"]),
-        (.characters, ["人物小传", "人物介绍", "人物设定", "人物简介", "人物档案", "人物表", "主要人物", "角色介绍", "角色设定", "角色", "人设", "人物"]),
+        (.typed(.conflict), ["对抗力量与人物网", "对抗力量", "冲突设计"]),
+        (.relationships, ["人物网", "人物关系"]),
+        (.typed(.structure), ["整体结构", "戏剧结构与因果事件链"]),
+        (.typed(.events), ["因果事件"]),
+        (.typed(.sequence), ["序列"]),
+        (.typed(.scenes), ["分场"]),
+        (.typed(.information), ["信息与伏笔", "秘密与信息披露"]),
+        (.typed(.timeline), ["时间事实"]),
+        (.typed(.viewpoint), ["叙事视角"]),
+        (.typed(.rule), ["世界规则"]),
+        (.typed(.location), ["地点"]),
+        (.typed(.prop), ["关键物件"]),
+        (.typed(.expression), ["对白与表达"]),
+        (.outline, ["主线与支线"]),
+        (.characters, ["核心人物与欲望脊柱", "欲望脊柱", "人物小传", "人物介绍", "人物设定", "人物简介", "人物档案", "人物表", "主要人物", "角色介绍", "角色设定", "角色", "人设", "人物"]),
         (.synopsis, ["故事梗概", "剧情梗概", "全剧梗概", "故事简介", "剧情简介", "作品简介", "故事概要", "剧情概要", "梗概", "简介", "概要", "概述"]),
-        (.outline, ["故事大纲", "剧情大纲", "全剧大纲", "大纲"]),
-        (.premise, ["一句话", "故事核", "核心创意", "故事前提", "前提", "logline"]),
-        (.theme, ["主题"]),
-        (.world, ["世界观", "世界设定", "背景设定", "时代背景", "故事背景", "背景"]),
+        (.outline, ["戏剧结构与因果事件链", "因果事件链", "戏剧结构", "故事大纲", "剧情大纲", "全剧大纲", "大纲"]),
+        (.premise, ["一句话", "故事核", "核心创意", "故事前提", "戏剧前提", "前提", "logline"]),
+        (.theme, ["主题", "控制观念", "道德论证"]),
+        (.world, ["世界与社会组织", "故事世界与戏剧情境", "故事世界", "戏剧情境", "世界观", "世界设定", "背景设定", "时代背景", "故事背景", "背景"]),
         (.ending, ["结局"]),
-        (.genre, ["故事类型", "作品类型", "类型", "题材", "风格", "基调"]),
+        (.genre, ["作品规格", "故事类型", "作品类型", "类型", "题材", "风格", "基调"]),
     ]
 
     /// Words that say a short opening line is about the kind of work.
@@ -569,15 +584,17 @@ enum ScriptMaterialImport {
     /// reads it there), the 资料 added, and 正文 filled only when asked and
     /// empty.
     static func importScript(_ source: String, fileName: String, plan given: Plan? = nil, fillingEmptyText: Bool,
+                             cleaningSymbols: Bool = false,
                              project: StoryProject, context: ModelContext,
                              session: WorkshopSession, store: LockedBundleStore) throws -> Outcome {
-        let document = ScriptIntake.analyze(fileName: fileName, text: source)
+        let document = ScriptIntake.analyze(fileName: fileName, text: source, cleaningSymbols: cleaningSymbols)
         try ScriptIntake.keepSource(document, original: source, store: store)
         try session.reload()
         let report = try apply(given ?? plan(text: source), fileName: fileName, to: session, store: store)
         var text = TextOutcome.untouched
         if fillingEmptyText {
-            text = try ScriptIntake.fillEmptyText(document.parts, project: project, context: context) ? .filled : .keptExisting
+            text = try ScriptIntake.fillEmptyText(document.parts, project: project, context: context,
+                sourceFormat: cleaningSymbols ? .fountain : .plainText, sourceFileName: fileName) ? .filled : .keptExisting
         }
         let summary = summary(report, fileName: fileName, text: text)
         try store.write(summary, to: ScriptIntake.statusPath)

@@ -5,30 +5,31 @@ nonisolated enum WorkshopArea: String, Codable, CaseIterable, Identifiable, Send
     case genre, premise, synopsis, theme, characters, relationships, conflict
     case world, rule, location, prop
     case structure, events, storyline, ending, timeline, information, viewpoint
-    case outline, scenes, manuscript, expression
+    case outline, sequence, scenes, manuscript, expression
     var id: Self { self }
     var title: String {
         switch self {
-        case .genre: "故事类型"
+        case .genre: "作品规格"
         case .premise: "故事前提"
         case .synopsis: "全剧梗概"
-        case .theme: "主题问题"
+        case .theme: "主题"
         case .characters: "人物"
         case .relationships: "人物关系"
-        case .conflict: "冲突与困境"
-        case .world: "时代与社会环境"
+        case .conflict: "冲突设计"
+        case .world: "世界与社会组织"
         case .rule: "世界规则"
         case .location: "地点"
         case .prop: "关键物件"
         case .events: "因果事件"
-        case .structure: "结构模型与节拍"
-        case .storyline: "故事线与变化"
+        case .structure: "情节"
+        case .storyline: "主线与支线"
         case .ending: "高潮与结局"
         case .timeline: "时间事实"
-        case .information: "秘密与信息披露"
+        case .information: "信息与伏笔"
         case .viewpoint: "叙事视角"
-        case .outline: "分集方案"
-        case .scenes: "具体场景"
+        case .outline: "分集梗概"
+        case .sequence: "序列"
+        case .scenes: "分场"
         case .manuscript: "单集正文"
         case .expression: "对白与表达"
         }
@@ -41,7 +42,7 @@ nonisolated enum WorkshopArea: String, Codable, CaseIterable, Identifiable, Send
         case .world, .rule, .location, .prop: "世界与物件"
         case .structure, .events, .storyline, .ending: "情节与变化"
         case .timeline, .information, .viewpoint: "时间与信息"
-        case .outline, .scenes, .manuscript, .expression: "组织与写作"
+        case .outline, .sequence, .scenes, .manuscript, .expression: "组织与写作"
         }
     }
     static let families = ["创作方向", "人物与动力", "世界与物件", "情节与变化", "时间与信息", "组织与写作"]
@@ -50,7 +51,7 @@ nonisolated enum WorkshopArea: String, Codable, CaseIterable, Identifiable, Send
         case .genre: "theatermasks"
         case .premise: "lightbulb"
         case .synopsis: "doc.plaintext"
-        case .theme: "questionmark.bubble"
+        case .theme: "text.bubble"
         case .characters: "person"
         case .relationships: "person.2"
         case .conflict: "bolt.horizontal"
@@ -65,63 +66,67 @@ nonisolated enum WorkshopArea: String, Codable, CaseIterable, Identifiable, Send
         case .information: "eye"
         case .viewpoint: "person.crop.square"
         case .outline: "list.number"
+        case .sequence: "rectangle.stack"
         case .scenes: "rectangle.split.3x1"
         case .manuscript: "doc.text"
         case .expression: "quote.bubble"
         }
     }
     var question: String {
-        switch self {
+        if let pillar { return pillar.question }
+        return switch self {
         case .genre: "这是一部什么样的作品：游戏剧本、竖屏短剧、电影、剧集，还是别的形式？什么题材（科幻、言情、战争……），什么基调，多长，写给谁看？"
-        case .premise: "什么处境值得展开，观众为什么想继续看？"
+        case .premise: "如果某个核心假想成立，会把谁推入什么处境？用一两句话说清全剧的起因、核心动作与可能归宿。"
         case .synopsis: "整部剧从什么处境开始，人物经历哪些关键选择，最终走向什么结局？"
-        case .theme: "你想通过人物的选择，探索什么问题？可以暂时没有答案。"
-        case .characters: "这个人想得到什么，不能失去什么，受到压力时如何行动？"
+        case .theme: "人物的选择最终让什么价值发生变化，为什么？全剧要用行动与后果论证什么控制观念？尚未决定的立场可以保留为待决定。"
+        case .characters: "这一位人物想获得什么，性格缺憾与内在需要是什么？什么欲望贯穿其行动，在压力下如何选择并发生变化？"
         case .relationships: "彼此想得到什么，谁依赖谁，又有什么不能说？"
-        case .conflict: "哪些目标无法同时满足，每一种选择要付出什么？"
-        case .world: "故事发生在什么时代与社会环境，人们的日常、阶层和资源怎样影响选择？具体限制写在世界规则中。"
+        case .conflict: "谁或什么阻止主角实现欲望？对手、环境、内心阻力与人物间互相牵制的目标，怎样迫使主角在压力下作出有代价的选择？"
+        case .world: "故事发生在什么时代与空间，社会规则和特殊边界是什么？当前戏剧情境怎样限定人物能做的事，并制造独特的危机与束缚？"
         case .rule: "什么事可能发生，什么事不可能发生，如何影响行动？"
         case .location: "这个地方的空间与条件，怎样帮助或限制人物？"
         case .prop: "物件从哪里来，经过谁的手，为什么会改变故事？"
         case .events: "什么触发行动，谁作出选择，后果如何迫使下一步发生？"
-        case .structure: "哪种结构适合这个故事，各节拍对应哪些实际事件？模型用于检查因果与变化，不能替代故事事实或强套固定页码。"
+        case .structure: "起因如何通过人物选择与后果引出下一件事，并最终走向结局？如何组织建立、对抗、解决及关键转折？结构用于检查因果与变化，不强套固定页码。"
         case .storyline: "谁持续追求什么，事件之间怎样相连，人物或关系如何变化？"
         case .ending: "最终无法回避的选择是什么，它留下什么后果？"
         case .timeline: "事情实际何时发生，哪些先后关系必须成立？"
         case .information: "真相是什么，谁何时知道，观众何时得知？"
         case .viewpoint: "观众跟谁看故事，能知道什么，暂时不能知道什么？"
-        case .outline: "这些事件怎样组成一集，这一集带来什么变化？"
+        case .outline: "本集如何承接全剧因果链与上下集，人物作出什么选择，局面发生什么变化，结尾留下什么？"
+        case .sequence: "这一组场景围绕什么阶段目标，从怎样的局面开始，经过什么阻力，在何处转折或结束？"
         case .scenes: "这场戏从什么局面开始，人物如何行动，结束时改变什么？"
         case .manuscript: "按已锁故事与大纲直接写本集，再通过讨论修改。"
         case .expression: "想让对方做什么，什么不能直说，怎样用语言、动作或声音表达？"
         }
     }
-    var usesEpisode: Bool { self == .outline || self == .scenes || self == .manuscript }
+    var usesEpisode: Bool { self == .outline || self == .sequence || self == .scenes || self == .manuscript }
     /// The types the old whole-script analysis (导入稿拆解) asks for and
     /// requires. 故事类型 came later: a saved analysis without one still
     /// restores, and one that has it is accepted.
-    static let legacyAnalysisAreas: [WorkshopArea] = allCases.filter { $0 != .manuscript && $0 != .genre }
+    static let legacyAnalysisAreas: [WorkshopArea] = allCases.filter { $0 != .manuscript && $0 != .genre && $0 != .sequence }
     var template: String {
         switch self {
         case .genre: "作品形式：\n题材与类型：\n基调与风格：\n篇幅与节奏：\n观众与平台：\n类型惯例与反套路："
-        case .premise: "一句话主线：\n核心处境：\n值得追问的问题：\n观众期待的体验：\n待决定："
+        case .premise: "核心假想（如果……会怎样）：\n一两句话的全剧前提（起因、核心动作与归宿）：\n主角、处境与主要阻力：\n持续推动故事的风险与代价：\n作品形式、题材与基调（已定时填写）：\n待决定："
         case .synopsis: "开端与核心人物：\n核心冲突：\n主要因果与转折：\n人物变化：\n高潮与结局："
-        case .theme: "想探索的问题：\n不同立场：\n通过什么选择检验：\n待决定："
-        case .characters: "姓名、别名与身份事实：\n欲望与动机：\n内在需要与核心误信：\n不能失去的东西：\n能力、弱点与行为边界：\n秘密与说话方式：\n起点与终点的变化："
+        case .theme: "控制观念（价值变化及其原因）：\n待探索的道德问题与不同立场：\n体现立场的行动、选择与代价：\n高潮与结局如何完成论证：\n待决定："
+        case .characters: "姓名、别名与身份事实：\n外貌、习惯与说话方式：\n重要经历与当前生活（职业、个人、私密）：\n外在戏剧需求与动机：\n性格缺憾、核心误信与美德：\n内在需要与贯穿全剧的欲望脊柱：\n不能失去的东西与行为边界：\n起点信念与第一次挑战：\n旧方法的代价与决定性选择（关联事件）：\n最终状态（成长、坚守、堕落或未变）：\n关联人物与关系：\n待决定："
         case .relationships: "关系双方：\n各自的期待：\n依赖与权力：\n共同历史与隐情：\n关系起点与可能变化："
-        case .conflict: "相关人物与目标：\n不能同时满足的条件：\n阻力与压力：\n选择及代价："
-        case .world: "时代与地域背景：\n社会阶层与权力关系：\n日常生活与资源条件：\n怎样影响人物处境："
+        case .conflict: "主角欲望与对立目标：\n对手及其动机与行动能力：\n环境、制度与内心阻力：\n关联人物与关系（引用已有资料）：\n冲突升级与不可兼得的选择：\n选择的代价与性格显露："
+        case .world: "时代与地域背景：\n主要空间与行动条件：\n社会阶层、权力与资源：\n规则、特殊边界与例外代价：\n社会组织及其资源与权力：\n环境如何制造危机并限制选择："
         case .rule: "规则事实：\n适用范围与例外：\n如何限制或推动行动："
         case .location: "地点条件：\n出入口与空间关系：\n可利用的事物：\n行动限制："
-        case .prop: "物件与功能：\n形成时间与来源：\n持有人与转手：\n状态变化：\n承载的信息："
+        case .prop: "物件与功能：\n形成时间与来源：\n持有人与转手：\n状态变化：\n承载的信息与象征意义：\n出现、变奏与回收（关联场景）："
         case .events: "发生时间：\n触发原因：\n人物行动与选择：\n直接后果：\n如何引出后续："
-        case .structure: "采用的模型与适用理由（可自定义或不套模型）：\n节拍顺序及对应事件、集数：\n关键转折与人物变化：\n缺失、重复或因果断点：\n偏离模型的创作决定："
+        case .structure: "全剧起点与归宿：\n因果事件链（触发、选择、后果）：\n建立、对抗与解决的整体安排：\n激励事件与第一幕转折：\n中点与第二幕转折：\n高潮、决定性选择与结局：\n支线交汇、信息披露与人物变化：\n因果断点与待决定（结构可调整，不强套页码）："
         case .storyline: "追求与起点：\n因果节点：\n人物或关系变化：\n与其他线的交汇：\n可能终点："
         case .ending: "最终困境：\n决定性选择与行动：\n核心问题的结果：\n余波："
         case .timeline: "实际发生的事实：\n时间或相对顺序：\n相关事件：\n必要的时间约束："
         case .information: "真实情况：\n信息来源与证据：\n各角色何时获知或误解：\n观众何时得知：\n铺垫与回收："
         case .viewpoint: "跟随的视角：\n允许呈现的信息：\n暂不呈现的信息：\n切换条件与可靠性："
         case .outline: "本集推进的问题：\n开场钩子：\n采用的事件与故事线：\n人物选择与因果：\n本集变化：\n伏笔、信息投放与回收：\n结尾悬念与下集承接："
+        case .sequence: "阶段目标与核心行动：\n开始局面与结束变化：\n所含场景与顺序（引用已有分场）：\n升级、转折与阶段结果：\n与前后序列的因果：\n待决定："
         case .scenes: "场次与地点、时间：\n在场人物与进入状态：\n当前意图与阻力：\n行动、反应与策略变化：\n信息与转折：\n冲突前后的价值变化：\n离开状态与后续因果："
         case .manuscript: ""
         case .expression: "相关人物与情境：\n想达成的行动：\n不能直说的原因：\n对白、动作或声音方案："

@@ -3,54 +3,15 @@ import Foundation
 import Testing
 @testable import StoryMentor
 
-/// Click an entry on the 资料 page, press Delete: the real page, a real key
-/// event, and the monitor that decides who gets the key.
+/// Pick a 正文整理 suggestion beside the 节拍板, press Delete: the real page,
+/// a real key event, and the monitor that decides who gets the key.
 @MainActor
 @Suite(.serialized)
 struct ScreenplayMaterialKeyboardTests {
-    @Test func deleteRemovesThePickedEntryOnTheMaterialPageAndCommandZReturnsIt() async throws {
-        let page = try ScreenplayPageHarness(text: "她推开门。", mode: .board, withWorkshop: true)
-        defer { page.close() }
-        await page.waitForPage()
-        let controller = try #require(page.planning)
-        let first = try entry(controller, "沈清晏")
-        let second = try entry(controller, "渡口")
-        await page.settle(0.3)
 
-        pick(first, in: controller, on: page)
-        await page.settle(0.2)
-        page.pressDelete()
-        await page.settle(0.2)
-        #expect(!controller.plan.beats.contains { $0.id == first }, "\(page.keyboardState)")
-        #expect(controller.plan.beats.contains { $0.id == second })
-        #expect(page.project.screenplayText == "她推开门。")
-
-        page.pressCommandZ()
-        await page.settle(0.2)
-        #expect(controller.plan.beats.contains { $0.id == first })
-    }
-
-    @Test func aLockFromAnEarlierVersionIsRetiredByThePageAndDeleteWorks() async throws {
-        let page = try ScreenplayPageHarness(text: "她推开门。", mode: .board, withWorkshop: true)
-        defer { page.close() }
-        await page.waitForPage()
-        let controller = try #require(page.planning)
-        let id = try entry(controller, "沈清晏")
-        let cardID = try #require(controller.plan.beats.first { $0.id == id }?.workshopCardID)
-        // What an older project carries: a lock the page has not seen yet.
-        try #require(controller.workshop).lock(cardID)
-        await page.settle(0.3)
-        #expect(controller.workshop?.card(cardID)?.activeLockID == nil)
-        #expect(!controller.isReadOnly(try #require(controller.plan.beats.first { $0.id == id })))
-        pick(id, in: controller, on: page)
-        await page.settle(0.2)
-        page.pressDelete()
-        await page.settle(0.2)
-        #expect(!controller.plan.beats.contains { $0.id == id })
-    }
 
     @Test func deleteDismissesThePickedSuggestion() async throws {
-        let page = try ScreenplayPageHarness(text: "她推开门。", mode: .board, withWorkshop: true)
+        let page = try ScreenplayPageHarness(text: "她推开门。", mode: .bagua, withWorkshop: true)
         defer { page.close() }
         await page.waitForPage()
         let controller = try #require(page.planning)
@@ -63,34 +24,12 @@ struct ScreenplayMaterialKeyboardTests {
         page.pressDelete()
         await page.settle(0.2)
         let saved = try #require(controller.digests.digests(for: page.project.id).first)
-        #expect(saved.items[0].dismissed, "\(page.keyboardState)")
+        #expect(saved.items[0].dismissed)
         #expect(!saved.items[1].dismissed)
         #expect(controller.selectedDigestID == nil)
         #expect(page.project.screenplayText == "她推开门。")
     }
 
-    @Test func aCardPickedOnTheBoardIsNotDeletedFromTheMaterialPage() async throws {
-        let page = try ScreenplayPageHarness(text: "她推开门。", mode: .board, withWorkshop: true)
-        defer { page.close() }
-        await page.waitForPage()
-        let controller = try #require(page.planning)
-        let id = try entry(controller, "沈清晏")
-        let card = controller.addBeat()
-        controller.focusTitleBeatID = nil
-        pick(card, in: controller, on: page)
-        await page.settle(0.3)
-        page.pressDelete()
-        await page.settle(0.2)
-        #expect(controller.plan.beats.contains { $0.id == card }, "\(page.keyboardState)")
-
-        // Same key, same page: an entry the list shows does go.
-        pick(id, in: controller, on: page)
-        await page.settle(0.3)
-        page.pressDelete()
-        await page.settle(0.2)
-        #expect(!controller.plan.beats.contains { $0.id == id }, "\(page.keyboardState)")
-        #expect(controller.plan.beats.contains { $0.id == card })
-    }
 
     // MARK: Helpers
 

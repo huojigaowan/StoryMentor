@@ -27,43 +27,13 @@ enum StoryEpisodeStore {
         return episode
     }
 
-    /// Paper text for a one-episode project; the active episode body otherwise.
-    static func textToSplit(project: StoryProject) -> String {
-        let paper = project.screenplayText
-        let body = project.currentEpisode?.bodyText ?? ""
-        if project.episodes.count <= 1 {
-            if !paper.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return paper }
-            return body
-        }
-        if !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return body }
-        return paper
-    }
-
-    enum SplitAttempt: Sendable {
-        case applied(Int)
-        case notEnoughMarkers
-        case alreadyMultipleEpisodes
-    }
-
-    /// Splits the current single-episode draft. Multi-episode projects are left untouched.
-    static func splitSingleEpisodeProject(
-        project: StoryProject,
-        in context: ModelContext
-    ) throws -> SplitAttempt {
-        guard project.episodes.count <= 1 else { return .alreadyMultipleEpisodes }
-        guard let parts = EpisodeMarkerSplitter.split(textToSplit(project: project)) else {
-            return .notEnoughMarkers
-        }
-        let count = try applySplitEpisodes(project: project, parts: parts, in: context)
-        return .applied(count)
-    }
-
     /// Replaces the single episode with `parts`, binds `episodeSources`, and leaves episode 1 active.
     @discardableResult
     static func applySplitEpisodes(
         project: StoryProject,
         parts: [EpisodeMarkerPart],
-        in context: ModelContext
+        in context: ModelContext,
+        sourceFormat: EpisodeScriptFormat = .fountain
     ) throws -> Int {
         guard parts.count >= 2 else { return project.episodes.count }
         guard project.episodes.count <= 1 else { throw EpisodeSplitError.alreadyMultipleEpisodes }
@@ -76,7 +46,7 @@ enum StoryEpisodeStore {
             episode.title = part.title
             episode.bodyText = part.body
             episode.sourceFileName = part.sourceFileName
-            episode.sourceFormat = .fountain
+            episode.sourceFormat = sourceFormat
             episode.updatedAt = .now
             sources.append(EpisodeSourceBinding(
                 episodeId: episode.id.uuidString,
@@ -84,7 +54,7 @@ enum StoryEpisodeStore {
                 title: episode.title,
                 sourceFileName: part.sourceFileName,
                 sourcePath: "",
-                format: .fountain,
+                format: sourceFormat,
                 embeddedText: part.body
             ))
         }

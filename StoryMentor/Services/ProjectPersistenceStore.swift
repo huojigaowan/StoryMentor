@@ -71,19 +71,33 @@ enum ProjectPersistenceStore {
         }
     }
 
-    static func savePendingChanges(in context: ModelContext) throws {
+    static func savePendingChanges(in context: ModelContext, save: (() throws -> Void)? = nil) throws {
         // Keep the legacy project fields as an active-document projection. The
         // equality checks in captureCurrent avoid touching SwiftData on every
         // keystroke when the editor is already writing the same values.
         let projects = try context.fetch(FetchDescriptor<StoryProject>())
         projects.forEach { StoryEpisodeStore.captureCurrent(project: $0) }
         guard context.hasChanges else { return }
-        do {
-            try context.save()
-        } catch {
-            context.rollback()
-            throw error
-        }
+        // Autosave shares this context with other writing windows. A failed
+        // disk write must leave all author edits available for retry/export.
+        // Explicit model transactions retain their own rollback policy above.
+        if let save { try save() } else { try context.save() }
+    }
+
+    /// 某一集已经有的剧本工作区状态（元素指定、样式、版本快照都在这里）。
+    /// 从没打开过的集返回 nil，这里不新建。
+    static func existingScreenplayState(
+        documentID: UUID,
+        in context: ModelContext
+    ) throws -> ScreenplayWorkspaceState? {
+        let descriptor = FetchDescriptor<ScreenplayWorkspaceState>(
+            predicate: #Predicate { $0.projectID == documentID },
+            sortBy: [
+                SortDescriptor(\ScreenplayWorkspaceState.updatedAt, order: .reverse),
+                SortDescriptor(\ScreenplayWorkspaceState.createdAt, order: .forward)
+            ]
+        )
+        return try context.fetch(descriptor).first
     }
 
     static func screenplayState(

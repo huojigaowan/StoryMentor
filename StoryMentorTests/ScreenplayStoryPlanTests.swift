@@ -50,6 +50,63 @@ struct ScreenplayStoryPlanTests {
         #expect(a.targetScriptLength == 90)
     }
 
+    @Test func laneHeightsMigrateClampAndStayWithTheirLaneWhenReordered() throws {
+        let legacy = Data(#"{"outlineLanes":[{"id":"beats","title":"主线","indent":0},{"id":"sequences","title":"支线","indent":1}]}"#.utf8)
+        var plan = try JSONDecoder().decode(ScreenplayStoryPlan.self, from: legacy)
+        #expect(plan.lanes.map(\.height) == [40, 40])
+        plan.resizeLane("beats", height: 94.4)
+        plan.resizeLane("sequences", height: 61.6)
+        plan.moveLane("beats", by: 1)
+        #expect(plan.lanes.map(\.height) == [62, 94])
+        #expect(plan.lane("beats")?.title == "主线")
+        let reopened = try JSONDecoder().decode(ScreenplayStoryPlan.self, from: JSONEncoder().encode(plan))
+        #expect(reopened == plan)
+        #expect(ScreenplayTimelineLayout.lanesHeight(plan.lanes) == 156)
+        #expect(ScreenplayTimelineLayout.height(lanes: plan.lanes) == 215)
+        plan.resizeLane("beats", height: -100)
+        #expect(plan.lane("beats")?.height == ScreenplayOutlineLane.minimumHeight)
+        plan.resizeLane("beats", height: .nan)
+        #expect(plan.lane("beats")?.height == ScreenplayOutlineLane.defaultHeight)
+        let oversized = Data(#"{"id":"big","title":"大纲","height":10000}"#.utf8)
+        #expect(try JSONDecoder().decode(ScreenplayOutlineLane.self, from: oversized).height == ScreenplayOutlineLane.maximumHeight)
+        let undersized = Data(#"{"id":"small","title":"大纲","height":-5}"#.utf8)
+        #expect(try JSONDecoder().decode(ScreenplayOutlineLane.self, from: undersized).height == ScreenplayOutlineLane.minimumHeight)
+        #expect(ScreenplayTimelineLayout.barHeight(laneHeight: ScreenplayOutlineLane.minimumHeight) >= 14)
+        #expect(ScreenplayTimelineLayout.visibleHeight(lanes: plan.lanes, maximum: 120) == 120)
+    }
+
+    @Test func resizingOneLaneSavesAcrossReopeningAndIsOneUndoStep() throws {
+        let container = try ModelContainer(for: StoryProject.self, StoryEpisode.self, ScreenplayWorkspaceState.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let project = StoryProject(title: "泳道高度")
+        context.insert(project)
+        defer { if let root = try? LockedBundleStore.project(project.id).root { try? FileManager.default.removeItem(at: root) } }
+        _ = StoryEpisodeStore.ensureLegacyEpisode(project: project, in: context)
+        let state = try ProjectPersistenceStore.screenplayState(for: project, in: context)
+        let session = ScreenplayStudioSession(project: project, workspace: state, modelContext: context, editor: FountainEditorController())
+        let controller = ScreenplayPlanningController(session: session)
+        controller.resizeLane("beats", height: 96)
+        controller.resizeLane("sequences", height: 64)
+        #expect(controller.plan.lanes.map(\.height) == [96, 64])
+        #expect(controller.undoStack.count == 2)
+        controller.undo()
+        #expect(controller.plan.lanes.map(\.height) == [96, 40])
+        controller.redo()
+        let reopened = ScreenplayPlanningController(session: session)
+        #expect(reopened.plan.lanes.map(\.height) == [96, 64])
+        let card = UUID()
+        reopened.timelineViewport = CGRect(x: 90, y: 0, width: 900, height: 100)
+        // The second lane is partly outside the vertical scroll viewport.
+        reopened.outlineLaneFrames = ["beats": CGRect(x: -100, y: -26, width: 12_000, height: 96),
+                                      "sequences": CGRect(x: -100, y: 70, width: 12_000, height: 64)]
+        #expect(reopened.timelineTarget(for: card, at: CGPoint(x: 250, y: 69))?.lane == "beats")
+        #expect(reopened.timelineTarget(for: card, at: CGPoint(x: 250, y: 70))?.lane == "sequences")
+        #expect(reopened.timelineTarget(for: card, at: CGPoint(x: 250, y: 99))?.start == 3.875)
+        #expect(reopened.timelineTarget(for: card, at: CGPoint(x: 250, y: 115)) == nil)
+        #expect(reopened.timelineTarget(for: card, at: CGPoint(x: 50, y: 70)) == nil)
+    }
+
     @Test func planningRoundTripsInsideVersionMetadataWithoutLosingIDsOrChinese() throws {
         var options = ScreenplayDocumentOptions()
         let first = ScreenplayBeat(title: "她发现信", body: "未寄出。\n邮戳是昨天。", color: .pink, x: 264, y: 408)
@@ -495,8 +552,8 @@ struct ScreenplayStoryPlanTests {
         #expect(ScreenplayTimelineLayout.gridInterval(pointsPerPage: 120) == 0.5)
         #expect(ScreenplayTimelineLayout.clampedPointsPerPage(10_000) == ScreenplayTimelineLayout.maximumPointsPerPage)
         #expect(ScreenplayTimelineLayout.clampedPointsPerPage(.nan) == ScreenplayTimelineLayout.defaultPointsPerPage)
-        #expect(ScreenplayTimelineLayout.height(lanes: 2)
-                == 2 * ScreenplayTimelineLayout.laneHeight + ScreenplayTimelineLayout.rulerHeight
+        #expect(ScreenplayTimelineLayout.height(lanes: ScreenplayOutlineLane.standard)
+                == 2 * ScreenplayOutlineLane.defaultHeight + ScreenplayTimelineLayout.rulerHeight
                     + ScreenplayTimelineLayout.scriptHeight + ScreenplayTimelineLayout.scrollerHeight)
     }
 
@@ -603,5 +660,43 @@ struct ScreenplayStoryPlanTests {
         #expect(saved.slot(for: planned.id)?.episode == 5)
     }
 
+    @MainActor
+    @Test func beatOrderCanBeShiftedAndReorderedByBoardPosition() throws {
+        let container = try ModelContainer(for: StoryProject.self, StoryEpisode.self, ScreenplayWorkspaceState.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let project = StoryProject(title: "节拍编号排序")
+        context.insert(project)
+        defer { if let root = try? LockedBundleStore.project(project.id).root { try? FileManager.default.removeItem(at: root) } }
+        _ = StoryEpisodeStore.ensureLegacyEpisode(project: project, in: context)
+        let state = try ProjectPersistenceStore.screenplayState(for: project, in: context)
+        let session = ScreenplayStudioSession(project: project, workspace: state, modelContext: context, editor: FountainEditorController())
+        let controller = ScreenplayPlanningController(session: session)
 
+        let a = controller.addBeat(at: CGPoint(x: 100, y: 100))
+        let b = controller.addBeat(at: CGPoint(x: 100, y: 300))
+        let c = controller.addBeat(at: CGPoint(x: 300, y: 200))
+
+        #expect(controller.plan.beats.map(\.id) == [a, b, c])
+
+        // Move b earlier by 1 (swap b and a)
+        controller.moveBeatOrder(b, offset: -1)
+        #expect(controller.plan.beats.map(\.id) == [b, a, c])
+
+        // Move c to first position
+        controller.moveBeatOrder(c, toIndex: 0)
+        #expect(controller.plan.beats.map(\.id) == [c, b, a])
+
+        // Undo restores previous order
+        controller.undo()
+        #expect(controller.plan.beats.map(\.id) == [b, a, c])
+
+        // Reorder by board position (y first: a at y=100, c at y=200, b at y=300)
+        controller.reorderBeatsByPosition()
+        #expect(controller.plan.beats.map(\.id) == [a, c, b])
+
+        // Reorder by board columns (x first: a at x=100, b at x=100, c at x=300)
+        controller.reorderBeatsByColumns()
+        #expect(controller.plan.beats.map(\.id) == [a, b, c])
+    }
 }

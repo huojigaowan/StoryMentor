@@ -30,8 +30,6 @@ nonisolated struct UsageRow: Codable, Equatable, Sendable, Identifiable {
 }
 
 nonisolated enum UsageMoney {
-    static let referenceCaption = "参考单价来自 2026-10-15 的公开价格，单位是美元 / 百万 tokens，按未命中缓存计。可以改。改价只影响之后的记账，历史行不变。这里没有中文字和 token 的换算，也没有节省比例。"
-
     static func decimal(_ text: String) -> Decimal? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

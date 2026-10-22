@@ -34,6 +34,18 @@ final class CreativeRevisionSession: StrokeRequestOwner {
         return " 请核对：" + findings.map { CreativeOutputChecks.sanitize($0.message) }.joined(separator: " ")
     }
     private(set) var sourceHasChanged = false
+    private(set) var referenceChanges: [String] = []
+    private(set) var referenceCheckError = ""
+    private var referenceFingerprint: String?
+    private var reviewedReferenceFingerprint: String?
+
+    var referenceReviewRequired: Bool {
+        !referenceCheckError.isEmpty || (!referenceChanges.isEmpty
+            && (referenceFingerprint == nil || referenceFingerprint != reviewedReferenceFingerprint))
+    }
+    var referenceChangeMessage: String {
+        referenceCheckError.isEmpty ? referenceChanges.joined(separator: "\n") : referenceCheckError
+    }
     private(set) var contextRecord: CreativeSessionContextRecord?
     private(set) var discussionRecord: CreativeSessionContextRecord?
     private(set) var decisions: [CreativeAuthorDecision] = []
@@ -42,6 +54,8 @@ final class CreativeRevisionSession: StrokeRequestOwner {
 
     var instructionDraft = ""
     var stopAtDraft = ""
+    /// How far the next stroke goes: one exchange, 首尾帧 or the rest of the episode.
+    var reachDraft = CreativeWritingGoal.Reach.exchange
     var preservationDraft = ""
     var mode: CreativeRevisionMode = .refine
     var followupDraft = ""
@@ -49,7 +63,9 @@ final class CreativeRevisionSession: StrokeRequestOwner {
     var decisionScope: CreativeDecisionCaptureScope = .document
     /// The episode number this document has now, kept current by the editor.
     /// Its timeline cards go with every request; nil sends no timeline.
-    var episodeOrdinal: Int?
+    var episodeOrdinal: Int? {
+        didSet { if oldValue != episodeOrdinal { refreshReferenceState() } }
+    }
     private(set) var candidateDraft = ""
     /// Element choices the author made on the trial paper, one set per exact
     /// candidate text. A set names paragraphs of its own text and no other.
@@ -89,6 +105,12 @@ final class CreativeRevisionSession: StrokeRequestOwner {
     var canSendDraft: Bool {
         guard !isSending, canContinue else { return false }
         if branch == nil, writingGoal?.kind == .continuation || writingGoal?.kind == .insertion { return true }
+        if branch == nil, writingGoal?.kind == .beginning {
+            if let record = (try? BaguaRitualStore.read(store: store)) ?? BaguaRitualStore.read(projectID: projectID),
+               record.oracle != nil {
+                return true
+            }
+        }
         let text = branch == nil ? instructionDraft : followupDraft
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -109,7 +131,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
     }
     var isDeletion: Bool { hasCandidate && candidateDraft.isEmpty && !originalText.isEmpty }
     var canAdopt: Bool {
-        hasCandidate && !candidateMatchesSource && canContinue && !isSending && !sourceHasChanged
+        hasCandidate && !candidateMatchesSource && canContinue && !isSending && !sourceHasChanged && !referenceReviewRequired
             && (writingGoal == nil || !candidateDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
     var canUndo: Bool { isApplied && !isSending }
@@ -154,6 +176,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
         if let current = currentDocuments.first(where: { $0.documentID == documentID }) {
             noteDocumentChanged(current.text)
         }
+        refreshReferenceState()
         statusMessage = "已打开保存的这一轮；不会自动重新发送请求。"
     }
 
@@ -171,6 +194,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
         if let current = currentDocuments.first(where: { $0.documentID == documentID }) {
             noteDocumentChanged(current.text)
         }
+        refreshReferenceState()
     }
 
     func capture(sources: [CreativeDocumentSnapshot], range: NSRange,
@@ -211,12 +235,17 @@ final class CreativeRevisionSession: StrokeRequestOwner {
         instructionDraft = ""
         writingGoal = goal
         stopAtDraft = ""
+        reachDraft = .exchange
         preservationDraft = ""
         followupDraft = ""
         candidateDraft = ""
         candidateElements = []
         savedCandidateElements = []
         sourceHasChanged = false
+        referenceChanges = []
+        referenceCheckError = ""
+        referenceFingerprint = nil
+        reviewedReferenceFingerprint = nil
         errorMessage = ""
         switch goal?.kind {
         case .beginning: statusMessage = "从一句对白、一个画面或一个困境开始，先试写一小场。"
@@ -319,6 +348,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                 discussionRecord = try CreativeSessionContextStore.latestDiscussion(for: saved, store: store)
             }
             errorMessage = ""
+            refreshReferenceState()
             statusMessage = "已恢复这份候选，没有重新请求 AI。"
         } catch {
             discussionReadDocumentIDs.formUnion(sourceDocuments.map(\.documentID))
@@ -332,12 +362,41 @@ final class CreativeRevisionSession: StrokeRequestOwner {
         var instruction = (override ?? (branch == nil ? instructionDraft : followupDraft))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if instruction.isEmpty, override == nil, branch == nil, writingGoal?.kind == .continuation {
-            instruction = stopAtDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "承接已采用的正文，先写一个动作及回应。"
-                : "承接已采用的正文，继续写到我指定的事件。"
+            if reachDraft == .episode {
+                instruction = "承接已采用的正文，按本集大纲写完本集。"
+            } else {
+                instruction = stopAtDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "承接已采用的正文，先写一个动作及回应。"
+                    : "承接已采用的正文，继续写到我指定的事件。"
+            }
         }
         if instruction.isEmpty, override == nil, branch == nil, writingGoal?.kind == .insertion {
-            instruction = "在这里接一笔：一个动作及回应，与前后原文直接衔接。"
+            instruction = reachDraft == .bridge
+                ? "补全前后之间的戏：从前文最后一刻接起，一直写到能直接接上后文。"
+                : "在这里接一笔：一个动作及回应，与前后原文直接衔接。"
+        }
+        let baguaRecord = (try? BaguaRitualStore.read(store: store)) ?? BaguaRitualStore.read(projectID: projectID)
+        if instruction.isEmpty, override == nil, branch == nil, writingGoal?.kind == .beginning {
+            if let oracle = baguaRecord?.oracle, !oracle.mainBrain.isEmpty {
+                let ep = episodeOrdinal ?? 1
+                if let epOutline = baguaRecord?.episodeOutlines.first(where: { $0.episode == ep }) {
+                    if ep > 1 {
+                        instruction = "依据八卦周天分集纪第\(ep)集《\(epOutline.title)》（开场情境：\(epOutline.situation)；核心动作：\(epOutline.conflict)；集末留扣：\(epOutline.cliffhanger)），直接承接上一集结尾事件，按照 Final Draft 格式撰写第\(ep)集开场正文，严禁重复前集内容。"
+                    } else {
+                        instruction = "依据八卦周天分集纪第1集《\(epOutline.title)》（开场情境：\(epOutline.situation)；核心动作：\(epOutline.conflict)；集末留扣：\(epOutline.cliffhanger)），按照 Final Draft 格式撰写开场正文。"
+                    }
+                } else {
+                    let matchingStaging = baguaRecord?.stagings.first(where: { s in
+                        s.episodeRange.contains("第\(ep)集") || s.episodeRange.contains("第\(ep)出") || s.foldIndex == min(ep, 8)
+                    }) ?? baguaRecord?.stagings.first
+                    let sceneTitle = matchingStaging?.title ?? "第\(ep)折出目"
+                    if ep > 1 {
+                        instruction = "依据八卦周天演算法则（一人一事立主脑：\(oracle.mainBrain)）及第\(ep)集出目（\(sceneTitle)），承接上集剧情，按照 Final Draft 格式撰写第\(ep)集开场正文，严禁重复前集内容。"
+                    } else {
+                        instruction = "依据八卦周天演算法则（一人一事立主脑：\(oracle.mainBrain)）及排场录（\(sceneTitle)），按照 Final Draft 格式撰写开场正文。"
+                    }
+                }
+            }
         }
         guard !instruction.isEmpty else {
             errorMessage = writingGoal?.kind == .beginning ? "写下一句对白、一个画面或一个人物困境，就能起戏。" : "写下这一笔想怎样改。"
@@ -352,14 +411,14 @@ final class CreativeRevisionSession: StrokeRequestOwner {
             try refreshDecisions()
             let notes = try CreativeStoryMemoryStore.applicable(projectID: projectID, documentID: documentID, store: store)
             let noteSnapshot = notes.isEmpty ? nil : notes
-            // Every request carries the 资料 page as it is now; its entries bind the model.
+            // Every request carries the 资料 as it is now; its entries bind the model.
             let materials = try StoryMaterialCatalog.current(store: store, episode: episodeOrdinal)
             let materialSnapshot = materials.isEmpty ? nil : materials
             // And this episode's timeline as it is now. The free board is never read.
             let planSnapshot = try episodeOrdinal.flatMap { try StoryMaterialCatalog.episodePlan(store: store, episode: $0) }
             if branch == nil {
                 guard let capturedRange else { throw WorkbenchError.message("请先取入所选文字或当前场景。") }
-                let goal = writingGoal.map { CreativeWritingGoal(kind: $0.kind, stopAt: stopAtDraft) }
+                let goal = writingGoal.map { CreativeWritingGoal(kind: $0.kind, stopAt: stopAtDraft, reach: reachDraft) }
                 if let goal, let source = sourceDocuments.first(where: { $0.documentID == documentID }) {
                     try CreativeWritingScopePolicy.validate(goal: goal, range: capturedRange, text: source.text)
                 }
@@ -370,7 +429,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                     scope: [CreativeWriteScope(documentID: documentID, range: capturedRange)],
                     preservations: preservations, protectedSpans: protectedSpans, decisions: decisions,
                     writingGoal: goal, storyNotes: noteSnapshot, storyMaterials: materialSnapshot,
-                    episodePlan: planSnapshot)
+                    episodePlan: planSnapshot, baguaRitual: baguaRecord, episodeOrdinal: episodeOrdinal)
                 let newBranch = CreativeRevisionBranch(projectID: projectID, documentID: documentID,
                     sourceDocuments: sourceDocuments, intent: intent)
                 try persist(newBranch)
@@ -386,7 +445,8 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                 scope: requestBranch.intent.scope, preservations: requestBranch.intent.preservations,
                 protectedSpans: requestBranch.intent.protectedSpans, decisions: decisions,
                 writingGoal: requestBranch.intent.writingGoal, storyNotes: noteSnapshot,
-                storyMaterials: materialSnapshot, episodePlan: planSnapshot)
+                storyMaterials: materialSnapshot, episodePlan: planSnapshot, baguaRitual: baguaRecord,
+                episodeOrdinal: episodeOrdinal)
             let discussionDependencies = discussionReadDocumentIDs
             let provider = settings.provider
             let model = settings.selectedModel
@@ -461,6 +521,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                         self.discussionRecord = nil
                         self.discussionReadDocumentIDs = readIDs
                         self.candidateDraft = self.branch?.activeRevision?.candidateText ?? ""
+                        self.refreshReferenceState()
                         self.statusMessage = "试写已保存。可以直接手改，或接着提出下一笔要求。" + self.checkNote(for: instruction)
                     } else {
                         let readIDs = Self.readDocumentIDs(response.readDocumentIDs, continuing: requestBranch)
@@ -494,6 +555,17 @@ final class CreativeRevisionSession: StrokeRequestOwner {
     func tryAnother(settings: AISettingsStore) {
         send(settings: settings,
              instruction: "在本轮意图、保留条件和已有决定的范围内，换一种人物行动或场面处理再试一版。请给出具体正文，不要只替换同义词。")
+    }
+
+    /// Refresh the reference inputs without recapturing a different selection
+    /// or dropping the author's original preservation and stopping rules.
+    func retryWithCurrentReferences(settings: AISettingsStore) {
+        guard !sourceHasChanged else {
+            errorMessage = "正文已变化，请先按现在的正文重新选择试写范围。"
+            return
+        }
+        send(settings: settings,
+             instruction: "依据这次提供的当前资料、大纲、作者决定与故事记忆，重新完成本轮试写要求。保留原有作用范围、必须保留的内容、写作方式与停止位置；核对已有试稿与最新设定的差异，不沿用已经失效的设定。请给出一份完整试稿。")
     }
 
     func inspectImpacts(settings: AISettingsStore) {
@@ -546,6 +618,52 @@ final class CreativeRevisionSession: StrokeRequestOwner {
     private func refreshDecisions() throws {
         decisions = try CreativeAuthorDecisionStore.applicable(projectID: projectID,
             documentID: documentID, intentID: branch?.intent.id ?? draftIntentID, store: store)
+        refreshReferenceState()
+    }
+
+    /// Called after settings writes, when returning to this document, and at
+    /// the final adoption boundary. This does not rerun an AI request.
+    func refreshReferenceState() {
+        guard let branch, hasCandidate, !isApplied, !isReverted else {
+            referenceChanges = []
+            referenceCheckError = ""
+            referenceFingerprint = nil
+            reviewedReferenceFingerprint = nil
+            return
+        }
+        do {
+            let current = try CreativeReferenceSnapshot(projectID: projectID, documentID: documentID,
+                intentID: branch.intent.id, episode: episodeOrdinal, store: store)
+            let basis: String
+            if let record = contextRecord, let intent = record.requestIntent {
+                referenceChanges = current.changes(since: CreativeReferenceSnapshot(intent: intent))
+                basis = record.requestID.uuidString
+            } else {
+                referenceChanges = ["这份旧试稿没有完整的生成时设定记录，无法确认资料、大纲和作者决定是否变化。"]
+                basis = branch.activeRevisionID?.uuidString ?? branch.id.uuidString
+            }
+            let fingerprint = try current.fingerprint(basis: basis)
+            if referenceFingerprint != fingerprint { reviewedReferenceFingerprint = nil }
+            referenceFingerprint = fingerprint
+            referenceCheckError = ""
+        } catch {
+            referenceFingerprint = nil
+            reviewedReferenceFingerprint = nil
+            referenceCheckError = "暂时无法核对当前资料，不能留下试稿。请检查资料后重试。（\(error.localizedDescription)）"
+        }
+    }
+
+    /// Acknowledges only the changes already shown. If another write happened
+    /// since the notice was displayed, show its new state before allowing keep.
+    func acknowledgeReferenceChanges() {
+        let displayedFingerprint = referenceFingerprint
+        refreshReferenceState()
+        guard referenceCheckError.isEmpty, let fingerprint = referenceFingerprint,
+              displayedFingerprint == fingerprint, !referenceChanges.isEmpty else { return }
+        reviewedReferenceFingerprint = fingerprint
+        if errorMessage.hasSuffix("请先核对这些变化，或根据现在的设定再试。正文没有改动。") {
+            errorMessage = ""
+        }
     }
 
     func report(_ error: Error) {
@@ -640,6 +758,12 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                 throw WorkbenchError.message("当前候选与原稿相同，无需采用。")
             }
             let documents = try currentDocuments()
+            if !reversing {
+                refreshReferenceState()
+                guard !referenceReviewRequired else {
+                    throw WorkbenchError.message(referenceChangeMessage + "\n请先核对这些变化，或根据现在的设定再试。正文没有改动。")
+                }
+            }
             let prepared: CreativePreparedChange
             if reversing { prepared = try CreativeRevisionPolicy.prepareUndo(branch, currentDocuments: documents) }
             else { prepared = try CreativeRevisionPolicy.prepareAdoption(branch, currentDocuments: documents) }
@@ -701,6 +825,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
         protectedSpans = branch.intent.protectedSpans
         writingGoal = branch.intent.writingGoal
         stopAtDraft = branch.intent.writingGoal?.stopAt ?? ""
+        reachDraft = branch.intent.writingGoal?.reach ?? .exchange
         documentTitle = sourceDocuments.first(where: { $0.documentID == documentID })?.title ?? "剧本"
         scopeTitle = writingGoal?.kind.title
             ?? (capturedRange?.length == sourceDocuments.first(where: { $0.documentID == documentID })?.text.utf16.count
@@ -749,7 +874,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
             evidence: response.evidence, coverage: response.coverage, requestIntent: requestIntent,
             inheritedReadDocumentIDs: readDocumentIDs.sorted { $0.uuidString < $1.uuidString },
             kind: kind, assistantMessageID: branch.messages.last(where: { $0.role == .assistant })?.id ?? requestID,
-            reply: response.reply)
+            reply: response.reply, referenceInventory: response.referenceInventory)
     }
 
     private func persist(_ updated: CreativeRevisionBranch) throws {

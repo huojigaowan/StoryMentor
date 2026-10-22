@@ -439,17 +439,18 @@ final class ScreenplayPickerPanel: NSPanel {
         self.title = title
         self.rows = rows
         self.highlighted = min(max(0, highlighted), max(0, rows.count - 1))
+        list.typography = InterfaceTypography.read(from: EditorPreferences.defaults)
         list.rows = rows
         list.highlighted = self.highlighted
-        let font = ScreenplayPickerListView.font
+        let font = list.font
         let widest = rows.map { row in
             (ScreenplayPickerListView.label(row) as NSString).size(withAttributes: [.font: font]).width
         }.max() ?? 80
         let width = min(max(widest + 34, 150), 380)
         let visible = CGFloat(min(rows.count, 10))
-        let contentHeight = visible * ScreenplayPickerListView.rowHeight + 6
+        let contentHeight = visible * list.rowHeight + 6
         list.frame = NSRect(x: 0, y: 0, width: width,
-                            height: CGFloat(rows.count) * ScreenplayPickerListView.rowHeight + 6)
+                            height: CGFloat(rows.count) * list.rowHeight + 6)
         let frame = frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: contentHeight))
         setFrame(NSRect(origin: .zero, size: frame.size), display: false)
         place(below: caret, screen: parent.screen)
@@ -489,8 +490,9 @@ final class ScreenplayPickerPanel: NSPanel {
 
 @MainActor
 private final class ScreenplayPickerListView: NSView {
-    static let rowHeight: CGFloat = 20
-    static let font = NSFont.systemFont(ofSize: 13)
+    var typography = InterfaceTypography()
+    var font: NSFont { typography.nativeFont(size: 13) }
+    var rowHeight: CGFloat { max(20 * typography.effectiveScale, font.ascender - font.descender + font.leading + 4) }
     var rows: [ScreenplayPickerPanel.Row] = []
     var highlighted = 0
     var onPick: ((Int) -> Void)?
@@ -504,15 +506,15 @@ private final class ScreenplayPickerListView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         for (index, row) in rows.enumerated() {
-            let rect = NSRect(x: 3, y: 3 + CGFloat(index) * Self.rowHeight,
-                              width: bounds.width - 6, height: Self.rowHeight)
+            let rect = NSRect(x: 3, y: 3 + CGFloat(index) * rowHeight,
+                              width: bounds.width - 6, height: rowHeight)
             guard rect.intersects(dirtyRect) else { continue }
             if index == highlighted {
                 NSColor.selectedContentBackgroundColor.setFill()
                 NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
             }
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: Self.font,
+                .font: font,
                 .foregroundColor: index == highlighted ? NSColor.white : NSColor.white.withAlphaComponent(0.88)
             ]
             (Self.label(row) as NSString).draw(at: NSPoint(x: rect.minX + 8, y: rect.minY + 2), withAttributes: attributes)
@@ -521,7 +523,7 @@ private final class ScreenplayPickerListView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let index = Int((point.y - 3) / Self.rowHeight)
+        let index = Int((point.y - 3) / rowHeight)
         guard rows.indices.contains(index) else { return }
         highlighted = index
         needsDisplay = true
@@ -529,7 +531,7 @@ private final class ScreenplayPickerListView: NSView {
     }
 
     func scrollHighlightVisible() {
-        scrollToVisible(NSRect(x: 0, y: CGFloat(highlighted) * Self.rowHeight,
-                               width: bounds.width, height: Self.rowHeight + 6))
+        scrollToVisible(NSRect(x: 0, y: CGFloat(highlighted) * rowHeight,
+                               width: bounds.width, height: rowHeight + 6))
     }
 }

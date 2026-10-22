@@ -61,6 +61,7 @@ enum CreativeStoryMemoryStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try store.write(String(decoding: encoder.encode(envelope), as: UTF8.self), to: path)
+        CreativeReferenceChanges.post(store: store)
         return next
     }
 

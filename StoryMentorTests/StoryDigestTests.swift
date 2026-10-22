@@ -16,7 +16,8 @@ struct StoryDigestTests {
         let prepared = try StoryDigestService.prepare(episode: episode, materials: [entry])
         let content = """
         {"items":[
-          {"group":"episodes","title":"第3集梗概","text":"她在渡口发现父亲可能还活着。","quote":"他昨晚还来过。","materialID":""},
+          {"group":"plot","title":"情节","text":"她在渡口发现父亲可能还活着。","quote":"他昨晚还来过。","materialID":""},
+          {"group":"episodes","title":"第3集梗概","text":"旧分类不再收。","quote":"","materialID":""},
           {"group":"characters","title":"沈清晏","text":"开始怀疑父亲的死。","quote":"这句正文里没有","materialID":"\(entry.id.uuidString)"},
           {"group":"characters","title":"船夫","text":"说父亲昨晚来过。","quote":"他昨晚还来过。","materialID":"\(UUID().uuidString)"},
           {"group":"unknown","title":"多余","text":"不该保留","quote":""},
@@ -30,7 +31,7 @@ struct StoryDigestTests {
         """
         let digest = try StoryDigestService.decode(content, episode: episode, prepared: prepared,
                                                    provider: "test", model: "m")
-        #expect(digest.items.map(\.title) == ["第3集梗概", "沈清晏", "船夫"])
+        #expect(digest.items.map(\.title) == ["情节", "沈清晏", "船夫"])
         #expect(digest.items[0].quote == "他昨晚还来过。")
         #expect(digest.items[0].targetID == nil)
         #expect(digest.items[1].quote == nil)
@@ -63,7 +64,7 @@ struct StoryDigestTests {
         let input = try #require(JSONSerialization.jsonObject(with: Data(prepared.input.utf8)) as? [String: Any])
         #expect((input["materials"] as? [[String: Any]])?.count == 1)
         #expect((input["otherMaterials"] as? [[String: Any]])?.count == 2)
-        #expect((input["groups"] as? [[String: Any]])?.count == 5)
+        #expect((input["groups"] as? [[String: Any]])?.count == 3)
         #expect(throws: WorkbenchError.self) {
             try StoryDigestService.prepare(episode: StoryDigestEpisode(id: UUID(), title: "", ordinal: 1, text: " \n"),
                                            materials: [])
@@ -71,7 +72,7 @@ struct StoryDigestTests {
         let instruction = StoryAITask.storyDigest.instruction
         #expect(instruction.contains("逐字"))
         #expect(instruction.contains("不要把台词当作世界事实"))
-        #expect(instruction.contains("全剧只有一条资料"))
+        #expect(instruction.contains("人物一人一张"))
         #expect(!instruction.contains("锁定"))
     }
 
@@ -86,7 +87,7 @@ struct StoryDigestTests {
         #expect(client.calls == 1)
         #expect(client.task == .storyDigest)
         let saved = try #require(coordinator.digest(episodeID: episode.id, projectID: fixture.projectID))
-        #expect(saved.items.first?.title == "第3集梗概")
+        #expect(saved.items.first?.title == "情节")
         #expect(coordinator.statusByProject[fixture.projectID]?.contains("已整理") == true)
         // A fresh coordinator reads the same file back.
         let reloaded = StoryDigestCoordinator(defaults: fixture.defaults)
@@ -101,8 +102,8 @@ struct StoryDigestTests {
     @Test func aRunningTidyIsNeverCutOffAndNoneStartsWhileAStrokeWaits() async throws {
         let fixture = DigestFixture()
         defer { fixture.cleanup() }
-        CreativePreviewClient.isForcedForTesting = true
-        defer { CreativePreviewClient.isForcedForTesting = false }
+        let previewToken = CreativePreviewClient.beginTesting()
+        defer { CreativePreviewClient.endTesting(previewToken) }
         let coordinator = StoryDigestCoordinator(defaults: fixture.defaults)
         let slow = DigestTestClient(content: fixture.reply(for: episode), delay: .milliseconds(300))
         #expect(coordinator.start(episode, projectID: fixture.projectID, store: fixture.store,
@@ -132,7 +133,7 @@ struct StoryDigestTests {
         await fixture.waitUntil { coordinator.runningEpisodeID == nil }
         let first = StoryDigestPresentation.entries(coordinator.digests(for: fixture.projectID),
                                                     texts: [episode.id: episode.text])
-        let summary = try #require(first.items[.episodes]?.first)
+        let summary = try #require(first.items[.plot]?.first)
         let boatman = try #require(first.items[.characters]?.first)
         try coordinator.markAdopted(itemID: summary.id, beatID: UUID(), episodeID: episode.id,
                                     projectID: fixture.projectID, store: fixture.store)
@@ -158,16 +159,16 @@ struct StoryDigestTests {
         await fixture.waitUntil { coordinator.runningEpisodeID == nil }
         let digests = coordinator.digests(for: fixture.projectID)
         var entries = StoryDigestPresentation.entries(digests, texts: [episode.id: episode.text])
-        #expect(entries.items[.episodes]?.count == 1)
+        #expect(entries.items[.plot]?.count == 1)
         #expect(entries.items[.characters]?.count == 1)
-        #expect(entries.items[.episodes]?.first?.isStale == false)
+        #expect(entries.items[.plot]?.first?.isStale == false)
 
         let changed = StoryDigestPresentation.entries(digests, texts: [episode.id: episode.text + "\n补一句。"])
-        #expect(changed.items[.episodes]?.first?.isStale == true)
+        #expect(changed.items[.plot]?.first?.isStale == true)
         // An episode that was deleted has nothing to compare with.
         #expect(StoryDigestPresentation.entries(digests, texts: [:]).items.isEmpty)
 
-        let summary = try #require(entries.items[.episodes]?.first)
+        let summary = try #require(entries.items[.plot]?.first)
         try coordinator.markAdopted(itemID: summary.id, beatID: UUID(), episodeID: episode.id,
                                     projectID: fixture.projectID, store: fixture.store)
         let character = try #require(entries.items[.characters]?.first)
@@ -300,7 +301,7 @@ struct StoryDigestAutomaticTests {
         let workshop = try WorkshopSession(projectID: project.id, store: .project(project.id))
         let controller = ScreenplayPlanningController(session: session, workshop: workshop)
         #expect(project.currentEpisode?.ordinal == 1)
-        let beatID = try #require(controller.addTemplate(StoryMaterialGroup.episodes.blankArea, ordinal: 3))
+        let beatID = try #require(controller.addTemplate(.outline, ordinal: 3))
         let cardID = try #require(controller.plan.beats.first { $0.id == beatID }?.workshopCardID)
         #expect(workshop.card(cardID)?.episodeOrdinal == 3)
         // Beyond the plan's episode count it lands on the last planned episode, never 0.
@@ -360,7 +361,7 @@ private struct DigestFixture {
 
     func reply(for episode: StoryDigestEpisode) -> String {
         """
-        {"items":[{"group":"episodes","title":"第3集梗概","text":"她在渡口得知父亲可能还活着。","quote":"他昨晚还来过。"},
+        {"items":[{"group":"plot","title":"情节","text":"她在渡口得知父亲可能还活着。","quote":"他昨晚还来过。"},
         {"group":"characters","title":"船夫","text":"知道沈父的行踪。","quote":"他昨晚还来过。"}],"conflicts":[]}
         """
     }
@@ -386,7 +387,7 @@ private struct DigestFixture {
         let coordinator = StoryDigestCoordinator(defaults: defaults)
         coordinator.quietInterval = .milliseconds(50)
         let client = DigestTestClient(content: """
-            {"items":[{"group":"episodes","title":"梗概","text":"有人说父亲昨晚来过。","quote":"他昨晚还来过。"}],"conflicts":[]}
+            {"items":[{"group":"plot","title":"情节","text":"有人说父亲昨晚来过。","quote":"他昨晚还来过。"}],"conflicts":[]}
             """, delay: delay)
         coordinator.testClient = client
         return (coordinator, client, DigestShelf())

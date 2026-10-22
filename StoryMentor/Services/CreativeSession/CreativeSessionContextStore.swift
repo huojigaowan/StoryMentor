@@ -20,6 +20,8 @@ nonisolated struct CreativeSessionContextRecord: Codable, Sendable {
     let kind: CreativeSessionContextKind
     let assistantMessageID: UUID
     let reply: String
+    /// Actual per-item coverage; older records leave this unknown.
+    var referenceInventory: CreativeReferenceInventory? = nil
 }
 
 nonisolated enum CreativeSessionContextKind: String, Codable, Sendable {

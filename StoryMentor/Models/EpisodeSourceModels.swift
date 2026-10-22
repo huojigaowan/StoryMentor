@@ -3,6 +3,11 @@ import Foundation
 public enum EpisodeScriptFormat: String, Codable, Hashable, Sendable {
     case fountain
     case fdx
+    /// A newly imported literal manuscript. Element styling may be inferred,
+    /// but opening or editing must not rewrite authored text into Fountain.
+    case plainText
+
+    var preservesLiteralText: Bool { self == .fdx || self == .plainText }
 }
 
 public struct EpisodeSourceBinding: Codable, Hashable, Identifiable, Sendable {

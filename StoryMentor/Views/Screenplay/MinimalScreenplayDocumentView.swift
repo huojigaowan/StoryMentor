@@ -1,6 +1,7 @@
 import AppKit
 import SwiftData
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 
 /// StoryMentor's entire visible writing surface: one screenplay document on
@@ -65,6 +66,7 @@ struct MinimalScreenplayDocumentView: View {
     }
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.openWindow) private var openWindow
     @Environment(AISettingsStore.self) private var aiSettings
     @Environment(WritingNavigator.self) private var navigator: WritingNavigator?
 
@@ -72,11 +74,18 @@ struct MinimalScreenplayDocumentView: View {
     @State private var studioSession: ScreenplayStudioSession?
     @State private var editorController = FountainEditorController()
     @State private var historyEditorController = FountainEditorController()
+    /// 分屏第二栏的编辑器：和第一栏编辑同一集正文。
+    @State private var splitEditorController = FountainEditorController()
+    @State private var splitCursorContext = FountainCursorContext.action
+    /// 作者正在第二栏里写：元素菜单和命令跟着这一栏。
+    @State private var splitHasFocus = false
+    @State private var translationModel = ScreenplayTranslationModel()
     @State private var cursorContext = FountainCursorContext.action
     @State private var revision = 0
     @State private var isDocumentEdited = false
     @AppStorage("storymentor.screenplay.inspector") private var showsSidebar = false
     @State private var showingPasteConvertSheet = false
+    @State private var showingSubmissionExport = false
     @State private var screenplayCommand: ScreenplayCommand?
     @AppStorage("storymentor.screenplay.typewriter") private var typewriterEnabled = false
     @AppStorage("storymentor.screenplay.typewriter.mark") private var typewriterMark = ScreenplayTypewriterMark.line
@@ -97,11 +106,15 @@ struct MinimalScreenplayDocumentView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var inkDismissTask: Task<Void, Never>?
     @State private var formatAuditTask: Task<Void, Never>?
+    @State private var sceneCountTask: Task<Void, Never>?
 
     @State private var showingRenamePrompt = false
     @State private var renameDraft = ""
     @State private var exportingFinalDraft = false
+    @State private var exportingPlainText = false
+    @State private var plainTextExportSnapshot = ""
     @State private var validatedFinalDraftXML: String?
+    @State private var finalDraftExportSnapshot: String?
     @State private var pendingExportKind = ""
     @State private var ledgerIntegrityValid = true
     @State private var errorMessage = ""
@@ -109,18 +122,16 @@ struct MinimalScreenplayDocumentView: View {
     @State private var showingElementSettings = false
     @State private var elementStyleRevision = 0
     @State private var stablePaperScale = 1.0
-    @State private var showingRevisions = false
-    @State private var selectedRevisionID: UUID?
     @State private var historicalRevision: ScreenplayRevision?
-    @State private var revisionPreviewSelection = NSRange(location: 0, length: 0)
-    @State private var revisionRenameTitle = ""
     @State private var focusedSceneIndex = 0
     @AppStorage("storymentor.paper.zoom") private var paperZoom = 1.0
     @AppStorage("storymentor.paper.fit-width") private var fitsPaperWidth = true
     @AppStorage("storymentor.paper.shows-ruler") private var showsRuler = true
     @AppStorage("storymentor.paper.shows-invisibles") private var showsInvisibles = false
-    @AppStorage(ScreenplayPaperColor.storageKey) private var paperColorHex = ""
-    @AppStorage(ScreenplayPaperColor.legacyThemeKey) private var legacyPaperTheme = ""
+    @AppStorage(EditorPreferences.themeKey) private var themeID = EditorTheme.fallbackID
+    @AppStorage(EditorPreferences.alwaysLightThemeKey) private var alwaysLightTheme = false
+    @AppStorage(EditorPreferences.caretKey) private var caretUsesTextColor = false
+    @Environment(\.colorScheme) private var colorScheme
     @State private var outlineCache = ScreenplayOutlineCache()
     @State private var sceneCounts = ScreenplaySceneCounts()
     @AppStorage("storymentor.planning.mode") private var planningModeRaw = ScreenplayPlanningMode.script.rawValue
@@ -128,33 +139,48 @@ struct MinimalScreenplayDocumentView: View {
     @State private var creativeSession: CreativeRevisionSession?
     @State private var showsCreativeInspector = false
     @State private var creativeEvidence: CreativeEvidenceReaderRequest?
-    @State private var storyMemory: CreativeStoryMemoryPresentation?
-    @State private var pendingMemoryLocation: CreativeEvidenceReference?
+    @State private var documentNavigation = UnifiedDocumentNavigation.shared
     @State private var dismissedWritingStarts = Set<UUID>()
     @State private var desk = AuthoringDesk()
     @State private var footerHeight: CGFloat = 0
 
     var body: some View {
         documentLifecycle
+        .task(id: documentReferenceNavigationKey) {
+            for _ in 0..<5 {
+                await Task.yield()
+                guard !Task.isCancelled, documentNavigation.pending != nil else { return }
+                openPendingDocumentReference()
+                if documentNavigation.pending == nil { return }
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+        }
         .sheet(isPresented: $showingPasteConvertSheet) {
             ScriptPasteConvertSheet { delivery in
                 applyConvertedScript(delivery, allowsEpisodeSplit: true)
             }
             .environment(aiSettings)
         }
+        .sheet(isPresented: $showingSubmissionExport) {
+            ScreenplaySubmissionExportSheet(
+                projectTitle: project.title,
+                episodes: submissionEpisodes,
+                onExported: { presentInk($0, autoDismissAfter: 6) },
+                dismiss: { showingSubmissionExport = false })
+        }
         .sheet(item: $screenplayCommand) { command in
             if let studioSession {
                 ScreenplayToolHost(
                     command: command,
-                    context: ScreenplayToolContext(session: studioSession, controller: activeController),
+                    context: ScreenplayToolContext(session: studioSession, controller: activeController,
+                                                   translation: translationModel),
                     dismiss: { screenplayCommand = nil }
                 )
+                .environment(aiSettings)
             }
         }
-        .inspector(isPresented: $showsCreativeInspector) {
-            creativeInspector
-        }
         .onChange(of: showsCreativeInspector) { _, shown in
+            if shown { creativeSession?.refreshReferenceState() }
             // Closing the companion only saves hand edits. A stroke in flight
             // keeps going; the author keeps writing. A failed save says so.
             guard !shown, let session = creativeSession else { return }
@@ -189,13 +215,6 @@ struct MinimalScreenplayDocumentView: View {
                 locateCreativeEvidence(request.evidence)
             }
         }
-        .sheet(item: $storyMemory, onDismiss: locatePendingMemorySource) { presentation in
-            CreativeStoryMemorySheet(presentation: presentation,
-                canLocate: canLocateCreativeEvidence) { evidence in
-                pendingMemoryLocation = evidence
-                storyMemory = nil
-            }
-        }
         .fileExporter(
             isPresented: $exportingFinalDraft,
             // Built only while the exporter is open: the whole-episode XML
@@ -205,6 +224,9 @@ struct MinimalScreenplayDocumentView: View {
             defaultFilename: safeFilename(project.title),
             onCompletion: handleExport
         )
+        .fileExporter(isPresented: $exportingPlainText,
+            document: exportingPlainText ? ScreenplayPlainTextDocument(text: plainTextExportSnapshot) : nil,
+            contentType: .utf8PlainText, defaultFilename: safeFilename(project.title), onCompletion: handleExport)
         .alert("重新命名剧本", isPresented: $showingRenamePrompt) {
             TextField("剧本名称", text: $renameDraft)
             dismissRenameButton
@@ -249,7 +271,6 @@ struct MinimalScreenplayDocumentView: View {
                                                 $0.rightBoundaryInches = right
                                             }
                                         })
-                        .frame(height: 18)
                     Divider()
                 }
                 paperView
@@ -270,6 +291,11 @@ struct MinimalScreenplayDocumentView: View {
                 ScreenplayPlanningWorkspace(session: studioSession, workshop: workshopSession,
                     requestedBeatID: requestedBeatID, isVisible: isVisible) {
                     documentCanvas
+                } secondPane: {
+                    ScreenplaySecondPane(session: studioSession, model: translationModel,
+                                         paperColor: paperColor, zoom: clampedPaperZoom) {
+                        splitPaneEditor
+                    }
                 }
                 .id(ObjectIdentifier(studioSession))
             } else {
@@ -278,18 +304,34 @@ struct MinimalScreenplayDocumentView: View {
 
         }
         .toolbar {
-            if isVisible && !(ScreenplayPlanningMode(rawValue: planningModeRaw)?.hidesScript ?? false) {
+            if isVisible && !ScreenplayPlanningMode.stored(planningModeRaw).hidesScript {
                 ToolbarItem(placement: .principal) {
-                    // SwiftUI Menu buttons in the toolbar do not deliver the
-                    // click on this SDK. AppKit menu items do.
-                    ScreenplayElementMenuButton(
-                        title: activeCursor.elementName,
-                        styles: workspaceState?.elementStyles
-                            ?? ScreenplayElementStyleDefinition.defaultStyles,
-                        currentID: activeCursor.elementID,
-                        onSelect: { activeController.applyElement($0) },
-                        onCustomize: { showingElementSettings = true }
+                    let styles = workspaceState?.elementStyles ?? ScreenplayElementStyleDefinition.defaultStyles
+                    let currentStyle = styles.first(where: { $0.id == activeCursor.elementID })
+                    let baseType = currentStyle?.baseType ?? .action
+                    let elementColor = ScreenplayElementPalette.swiftUIColor(for: baseType, isDark: paperColor.isDark)
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(elementColor)
+                            .frame(width: 8, height: 8)
+                            .shadow(color: elementColor.opacity(0.4), radius: 2)
+
+                        ScreenplayElementMenuButton(
+                            title: activeCursor.elementName,
+                            styles: styles,
+                            currentID: activeCursor.elementID,
+                            onSelect: { activeController.applyElement($0) },
+                            onCustomize: { showingElementSettings = true }
+                        )
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule()
+                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
                     )
+                    .help("当前元素：\(activeCursor.elementName)；切换本段元素或自定义元素")
                     .accessibilityLabel("当前元素：\(activeCursor.elementName)")
                 }
                 manuscriptToolbar
@@ -335,6 +377,12 @@ struct MinimalScreenplayDocumentView: View {
             desk.debugActions = { authoringActions }
             desk.debugOpenTrial = { openProjection() }
         }
+        .onChange(of: desk.debugStroke) { _, stroke in
+            guard let stroke else { return }
+            desk.composerScope = stroke.scope
+            desk.composerText = stroke.text
+            sendStroke()
+        }
         #endif
         .focusedValue(\.screenplayEditorActions, historicalRevision == nil && isVisible ? focusedActions : nil)
         .focusedSceneValue(\.screenplayViewActions, historicalRevision == nil && isVisible ? viewActions : nil)
@@ -343,6 +391,19 @@ struct MinimalScreenplayDocumentView: View {
         }
         .task(id: "checkpoint-\(project.currentDocumentID.uuidString)", checkpointHeartbeat)
         .onReceive(NotificationCenter.default.publisher(for: ScreenplayEditorSync.flushRequested), perform: handleFlushNotification)
+        .onReceive(NotificationCenter.default.publisher(for: CreativeReferenceChanges.notification)
+            .filter { notification in
+                guard let session = creativeSession else { return false }
+                return notification.object as? String == session.store.root.standardizedFileURL.path
+            }
+            .debounce(for: .milliseconds(150), scheduler: RunLoop.main)) { notification in
+            guard let session = creativeSession,
+                  notification.object as? String == session.store.root.standardizedFileURL.path else { return }
+            session.refreshReferenceState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            creativeSession?.refreshReferenceState()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .screenplayElementCatalogDidChange)) { _ in
             elementStyleRevision += 1
         }
@@ -356,6 +417,7 @@ struct MinimalScreenplayDocumentView: View {
         }
         .onChange(of: isVisible) { _, visible in
             if !visible { closeCreativeInspector() }
+            else { creativeSession?.refreshReferenceState() }
         }
         .onChange(of: historicalRevision?.id) { _, historyID in
             if historyID != nil, !closeCreativeInspector() { presentUnsavedTrialNotice() }
@@ -384,12 +446,13 @@ struct MinimalScreenplayDocumentView: View {
         let history = historicalRevision
         let source = Binding<String>(
             get: {
-                FountainParser.finalDraftEditorText(history?.fountainText ?? project.screenplayText)
+                let text = history?.fountainText ?? project.screenplayText
+                return project.currentEpisode?.sourceFormat.preservesLiteralText == true ? text : FountainParser.finalDraftEditorText(text)
             },
             set: { value in
                 guard history == nil,
                       boundDocumentID == nil || boundDocumentID == project.currentDocumentID else { return }
-                let body = FountainParser.finalDraftEditorText(value)
+                let body = project.currentEpisode?.sourceFormat.preservesLiteralText == true ? value : FountainParser.finalDraftEditorText(value)
                 project.screenplayText = body
                 project.currentEpisode?.bodyText = body
             })
@@ -432,32 +495,6 @@ struct MinimalScreenplayDocumentView: View {
                     .opacity(desk.isPreviewing ? 0 : 1)
                     .allowsHitTesting(!desk.isPreviewing)
                     .accessibilityHidden(desk.isPreviewing)
-                    .overlay(alignment: .topTrailing) {
-                        if historicalRevision == nil, isVisible, !desk.isPreviewing, !desk.isComposing,
-                           editorController.selectedRange.length > 0 {
-                            Button { beginStroke(scope: .selection) } label: {
-                                Label("试写所选", systemImage: "sparkles")
-                            }
-                            .buttonStyle(.glassProminent)
-                            .accessibilityLabel("在纸面上试写所选文字")
-                            .help("原稿不变，试稿出现在同一张纸上（⌘↩）")
-                            .padding(16)
-                        }
-                    }
-                    .overlay(alignment: .top) {
-                        if showsWritingStart {
-                            CreativeWritingStartCard(isAvailable: studioSession?.isCurrentDocument == true,
-                                hasExistingDraft: creativeSession?.hasCandidate == true,
-                                seed: $writingSeed,
-                                onStart: startCreativeWriting,
-                                onResume: openProjection,
-                                onWriteDirectly: {
-                                    dismissedWritingStarts.insert(project.currentDocumentID)
-                                    editorController.focusEditor()
-                                })
-                                .padding(.top, 28)
-                        }
-                    }
                 if let projection = desk.projection {
                     projectionEditor(projection, zoom: zoom)
                         .equatable()
@@ -479,12 +516,12 @@ struct MinimalScreenplayDocumentView: View {
             .overlay(alignment: .bottomLeading) {
                 if isInkPresented {
                     Text(inkText)
-                        .font(.caption)
+                        .interfaceFont(.caption)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .studioGlassSurface(cornerRadius: 10)
                         .padding(.horizontal, 54)
-                        .padding(.bottom, desk.isPreviewing || desk.isComposing ? 150 : 46)
+                        .padding(.bottom, desk.isPreviewing ? 150 : 46)
                 }
             }
         }
@@ -532,23 +569,13 @@ struct MinimalScreenplayDocumentView: View {
             onExitFocusMode: exitFocusMode, showsStructureLines: structureLines)
     }
 
+    /// The paper and ink of the 文库's theme, light or dark as the window is.
     private var paperColor: ScreenplayPaperColor {
-        ScreenplayPaperColor.resolve(stored: paperColorHex, legacyTheme: legacyPaperTheme)
-    }
-
-    private func setPaperColor(_ color: ScreenplayPaperColor) {
-        if paperColorHex != color.hex { paperColorHex = color.hex }
-    }
-
-    /// The macOS colour panel, opened on the paper as it is; the paper follows
-    /// every colour picked there.
-    private func showPaperColorPanel() {
-        ScreenplayPaperColorPanel.shared.show(current: paperColor) { setPaperColor($0) }
-    }
-
-    private func resetPaperToWhite() {
-        setPaperColor(.white)
-        ScreenplayPaperColorPanel.shared.follow(.white)
+        var paper = ScreenplayPaperColor.theme(
+            EditorThemeStore.shared.theme(themeID),
+            dark: EditorPreferences.usesDarkTheme(colorScheme: colorScheme, alwaysLight: alwaysLightTheme))
+        paper.caretUsesInk = caretUsesTextColor
+        return paper
     }
 
     /// Room for the floating controls, so the caret never writes under them.
@@ -564,17 +591,16 @@ struct MinimalScreenplayDocumentView: View {
                     canKeepOnlyHere: canKeepOnlyHere,
                     onKeep: { keepProposal() },
                     onKeepOnlyHere: { keepProposal(onlyHere: true) },
-                    onTryAnother: tryAnotherProposal,
-                    onSendFollowup: sendFollowup,
-                    onSetAside: { setAsideProposal() },
-                    onDiscuss: { showsCreativeInspector = true },
-                    onRetryFromCurrent: retryFromCurrent)
+                    onSetAside: { setAsideProposal() })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if desk.isComposing {
                 StrokeComposerBar(desk: desk, scopes: strokeScopes, scopeDetail: strokeScopeDetail,
                     errorMessage: creativeSession?.errorMessage ?? "",
+                    needsFrame: !WorkFrameStore.shared.frame(for: project.id).hasGenre,
+                    projectID: project.id,
                     onSend: sendStroke,
-                    onCancel: { desk.isComposing = false; returnFocusToPaper() })
+                    onCancel: { desk.isComposing = false; returnFocusToPaper() },
+                    onFrameSaved: { creativeSession?.clearError() })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if let session = creativeSession, session.isSending {
                 AuthoringStatusPill(systemImage: "sparkles",
@@ -592,7 +618,8 @@ struct MinimalScreenplayDocumentView: View {
                     secondaryTitle: "算了", secondaryAction: { desk.hasPendingReply = false })
             } else if desk.hasReadyProposal, let session = creativeSession, session.hasCandidate, session.canContinue {
                 AuthoringStatusPill(systemImage: "doc.text.image",
-                    text: session.sourceHasChanged ? "有一份试稿（基于较早的正文，可参考）" : "试稿好了，正文没动。",
+                    text: session.sourceHasChanged ? "有一份试稿（基于较早的正文，可参考）"
+                        : (session.referenceReviewRequired ? "有一份之前的试稿，生成时的设定需要核对。" : "有一份之前的试稿，正文没动。"),
                     primaryTitle: "在纸面上看", primaryAction: openProjection,
                     secondaryTitle: "稍后", secondaryAction: { desk.hasReadyProposal = false })
             }
@@ -642,11 +669,61 @@ struct MinimalScreenplayDocumentView: View {
     }
 
     private var activeController: FountainEditorController {
-        desk.isPreviewing ? desk.projectionController : editorController
+        if desk.isPreviewing { return desk.projectionController }
+        return splitHasFocus ? splitEditorController : editorController
     }
 
     private var activeCursor: FountainCursorContext {
-        desk.isPreviewing ? desk.projectionCursor : cursorContext
+        if desk.isPreviewing { return desk.projectionCursor }
+        return splitHasFocus ? splitCursorContext : cursorContext
+    }
+
+    /// 分屏第二栏的纸面：同一集正文的第二个编辑器，各自滚动、各自选区。
+    /// 试稿摊在纸面上时它只能看，正式稿等作者回到正文再改。
+    private var splitPaneEditor: some View {
+        GeometryReader { proxy in
+            let pageWidth = studioSession?.documentOptions.pageWidth ?? ScreenplayDocumentOptions.a4Width
+            let fitted = min(clampedPaperZoom, max(0.5, (Double(proxy.size.width) - 30) / pageWidth))
+            splitPaperEditor(zoom: fitted)
+                .equatable()
+                .background(paperColor.swatch)
+        }
+        .onAppear {
+            editorController.sibling = splitEditorController
+            splitEditorController.sibling = editorController
+        }
+        .onDisappear {
+            _ = splitEditorController.flushEditing()
+            editorController.sibling = nil
+            splitEditorController.sibling = nil
+            splitHasFocus = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ScreenplayEditorSync.scriptDidFocus)) { note in
+            splitHasFocus = splitEditorController.owns(note.object as AnyObject?)
+        }
+    }
+
+    private func splitPaperEditor(zoom: Double) -> FountainTextEditor {
+        let _ = elementStyleRevision
+        let source = Binding<String>(
+            get: {
+                let text = project.screenplayText
+                return project.currentEpisode?.sourceFormat.preservesLiteralText == true ? text : FountainParser.finalDraftEditorText(text)
+            },
+            set: { value in
+                guard boundDocumentID == nil || boundDocumentID == project.currentDocumentID else { return }
+                let body = project.currentEpisode?.sourceFormat.preservesLiteralText == true ? value : FountainParser.finalDraftEditorText(value)
+                project.screenplayText = body
+                project.currentEpisode?.bodyText = body
+            })
+        return FountainTextEditor(text: source, paragraphAssignments: documentAssignmentsBinding,
+            cursorContext: $splitCursorContext,
+            elementStyles: workspaceState?.elementStyles ?? ScreenplayElementStyleDefinition.defaultStyles,
+            controller: splitEditorController, focusSceneIndex: -1,
+            zoomScale: zoom, isEditable: !desk.isPreviewing, showsInvisibleCharacters: showsInvisibles,
+            studioSession: studioSession, paperColor: paperColor,
+            typewriterEnabled: typewriterEnabled, typewriterMark: typewriterMark,
+            onExitFocusMode: exitFocusMode, showsStructureLines: structureLines)
     }
 
     private var canStroke: Bool {
@@ -699,10 +776,19 @@ struct MinimalScreenplayDocumentView: View {
             session.report(WorkbenchError.message("上一笔还在写。可以先停止它，再试新的一笔。"))
             return
         }
+        // The model cannot know what kind of drama this is unless it is told;
+        // it would assume one. The frame is checked here, before anything is sent.
+        guard WorkFrameStore.shared.frame(for: project.id).hasGenre else {
+            creativeSession?.report(WorkbenchError.message(WorkFrame.missingGenre))
+            desk.isComposing = true
+            return
+        }
         let scope = desk.composerScope
         guard prepareCreativeScope(scope), let session = creativeSession else { return }
+        session.episodeOrdinal = project.currentEpisode?.ordinal ?? 1
         session.instructionDraft = desk.composerText
         session.stopAtDraft = scope.acceptsStopAt ? desk.composerStopAt : ""
+        session.reachDraft = scope.writingKind.map { desk.composerReach.fits($0) ? desk.composerReach : .exchange } ?? .exchange
         session.preservationDraft = desk.composerPreservations
         session.mode = desk.composerIsBold ? .restructure : .refine
         session.send(settings: aiSettings)
@@ -753,6 +839,7 @@ struct MinimalScreenplayDocumentView: View {
             return
         }
         _ = editorController.flushEditing()
+        session.refreshReferenceState()
         do {
             let projection = try ProposalProjection(branchID: branch.id, revisionID: revision.id,
                 baseline: source.text, range: range)
@@ -796,7 +883,7 @@ struct MinimalScreenplayDocumentView: View {
 
     private var canKeepOnlyHere: Bool {
         guard let session = creativeSession, session.writingGoal == nil, !session.isSending,
-              !session.sourceHasChanged, desk.projection != nil else { return false }
+              !session.sourceHasChanged, !session.referenceReviewRequired, desk.projection != nil else { return false }
         return proposalChangeCount > 1
     }
 
@@ -878,7 +965,13 @@ struct MinimalScreenplayDocumentView: View {
     /// The formal text moved under a trial. Reopen the composer with the same
     /// direction so the author can try again against what is there now.
     private func retryFromCurrent() {
-        let instruction = creativeSession?.branch?.intent.instruction ?? ""
+        if let session = creativeSession, !session.sourceHasChanged {
+            _ = flushProjectionEdits()
+            session.retryWithCurrentReferences(settings: aiSettings)
+            return
+        }
+        let previousIntent = creativeSession?.branch?.intent
+        let instruction = previousIntent?.instruction ?? ""
         let scope = creativeSession?.writingGoal.map { goal -> CreativeCaptureScope in
             switch goal.kind {
             case .beginning: .beginning
@@ -888,21 +981,26 @@ struct MinimalScreenplayDocumentView: View {
         }
         withAnimation(.smooth(duration: 0.22)) { desk.closeProjection() }
         desk.hasReadyProposal = false
-        beginStroke(scope: scope)
+        beginStroke(scope: scope ?? .scene)
         desk.composerText = instruction
+        desk.composerPreservations = previousIntent?.preservations.joined(separator: "\n") ?? ""
+        desk.composerStopAt = previousIntent?.writingGoal?.stopAt ?? ""
+        desk.composerReach = previousIntent?.writingGoal?.reach ?? .exchange
+        desk.composerIsBold = previousIntent?.mode == .restructure
     }
 
     private var authoringActions: AuthoringActions {
         let session = creativeSession
         let isPreviewing = desk.isPreviewing
+        let glances = studioSession?.planningController?.glances
         return AuthoringActions(
+            canGlance: canGlance,
             canStroke: canStroke && session?.isSending != true,
             isComposing: desk.isComposing,
             isPreviewing: isPreviewing,
-            canKeep: isPreviewing && session?.isSending != true && session?.sourceHasChanged != true
-                && session?.hasCandidate == true,
+            canKeep: isPreviewing && session?.canAdopt == true,
             canKeepOnlyHere: canKeepOnlyHere,
-            canTryAnother: isPreviewing && session?.isSending != true && session?.sourceHasChanged != true,
+            canDismiss: isPreviewing || desk.isComposing || session?.isSending == true || glances?.isSending == true,
             primary: {
                 if desk.isPreviewing { keepProposal() }
                 else if desk.isComposing { sendStroke() }
@@ -911,13 +1009,27 @@ struct MinimalScreenplayDocumentView: View {
                 } else { beginStroke() }
             },
             keepOnlyHere: { keepProposal(onlyHere: true) },
-            tryAnother: tryAnotherProposal,
             dismiss: {
                 if desk.isPreviewing { setAsideProposal() }
-                else { desk.isComposing = false; returnFocusToPaper() }
+                else if desk.isComposing { desk.isComposing = false; returnFocusToPaper() }
+                else if session?.isSending == true { session?.stop() }
+                else { glances?.stop() }
             },
-            discuss: { openCreativeInspector() },
-            memory: openStoryMemory)
+            togglePanel: { studioSession?.planningController?.toggleGlancePanel() })
+    }
+
+    // MARK: 看一眼 on the 正文
+
+    private var canGlance: Bool {
+        canStroke && !desk.isPreviewing && !isCurrentManuscriptEmpty
+            && studioSession?.planningController?.glances.isSending == false
+    }
+
+    /// The words picked, or the scene the caret is in, from where the author
+    /// picks or wherever the model chooses. The result opens beside the paper.
+    private func glanceManuscript(_ reach: GlanceReach? = nil, from seat: GlanceSeat? = nil) {
+        guard canGlance, let planning = studioSession?.planningController else { return }
+        planning.glance(.manuscript(reach ?? planning.defaultReach), from: seat, settings: aiSettings)
     }
 
     @ViewBuilder private var creativeInspector: some View {
@@ -948,7 +1060,6 @@ struct MinimalScreenplayDocumentView: View {
                     catch { creativeSession.report(error) }
                 },
                 onOpenEvidence: openCreativeEvidence,
-                onOpenMemory: openStoryMemory,
                 onClose: { showsCreativeInspector = false })
                 .environment(aiSettings)
         } else {
@@ -1002,7 +1113,9 @@ struct MinimalScreenplayDocumentView: View {
                     ? (session.instructionDraft, session.preservationDraft, session.stopAtDraft, session.mode) : nil
                 let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let scope = requestedScope ?? (empty ? .beginning : (editorController.selectedRange.length > 0 ? .selection : .scene))
-                let range = try CreativeScopeCapture.range(in: text, selection: editorController.selectedRange, scope: scope)
+                let range = try CreativeScopeCapture.range(in: text, selection: editorController.selectedRange, scope: scope,
+                    overrides: ScreenplayScenes.headingOverrides(assignments: workspaceState?.documentElementAssignments ?? [],
+                                                                  styles: workspaceState?.elementStyles ?? []))
                 let sources = CreativeProjectSnapshot.capture(project, liveText: text)
                 try session.capture(sources: sources, range: range, scope: scope,
                     title: sources.first(where: { $0.documentID == project.currentDocumentID })?.title ?? project.title)
@@ -1032,27 +1145,63 @@ struct MinimalScreenplayDocumentView: View {
         guard historicalRevision == nil else { return }
         // An unsaved trial stays on the paper; the caret does not move under it.
         if desk.isPreviewing, !setAsideProposal() { return }
+        // 侧栏的场次按作者的元素指定划分，这里也一样，序号才对得上。
+        let overrides = studioSession.map {
+            ScreenplayScenes.headingOverrides(assignments: $0.paragraphAssignments, styles: $0.workspace.elementStyles)
+        } ?? []
         guard let text = editorController.flushEditing(),
-              let range = FountainParser.characterRange(forSceneAt: index, in: text) else { return }
+              let range = FountainParser.characterRange(forSceneAt: index, in: text, overrides: overrides) else { return }
         editorController.selectRange(NSRange(location: range.location, length: 0))
         editorController.focusEditor()
         focusedSceneIndex = index
     }
 
-    private func openStoryMemory() {
-        do {
-            let sources = try creativeCurrentDocuments()
-            pendingMemoryLocation = nil
-            storyMemory = CreativeStoryMemoryPresentation(projectID: project.id,
-                documentID: project.currentDocumentID, sources: sources,
-                store: try LockedBundleStore.project(project.id))
-        } catch { present(error) }
+    private var documentReferenceNavigationKey: String {
+        "\(documentNavigation.pending?.id ?? "")|\(boundDocumentID?.uuidString ?? "")|\(isVisible)|\(studioSession?.planningController != nil)"
     }
 
-    private func locatePendingMemorySource() {
-        guard let evidence = pendingMemoryLocation else { return }
-        pendingMemoryLocation = nil
-        locateCreativeEvidence(evidence)
+    private func openPendingDocumentReference() {
+        guard isVisible, historicalRevision == nil, let reference = documentNavigation.pending,
+              reference.projectID == project.id || reference.documentID == project.currentDocumentID,
+              boundDocumentID == project.currentDocumentID, let studioSession else { return }
+        if reference.kind == .material {
+            guard let planning = studioSession.planningController else { return }
+            documentNavigation.finish(reference)
+            guard planning.plan.beats.contains(where: { $0.id == reference.documentID }) else {
+                present(WorkbenchError.message("引用的资料条目已经不在当前项目中。"))
+                return
+            }
+            planningModeRaw = ScreenplayPlanningMode.bagua.rawValue
+            planning.focus(reference.documentID)
+            return
+        }
+        guard reference.documentID == project.currentDocumentID else { return }
+        if desk.isPreviewing, !setAsideProposal() { return }
+        planningModeRaw = ScreenplayPlanningMode.script.rawValue
+        guard reference.kind == .screenplayScene, let anchor = reference.anchor else {
+            documentNavigation.finish(reference)
+            editorController.focusEditor()
+            return
+        }
+        guard let text = editorController.flushEditing() else { return }
+        let paragraphs = ScreenplayElementResolver.paragraphs(in: text, assignments: studioSession.paragraphAssignments,
+                                                              styles: studioSession.workspace.elementStyles)
+        let scenes = ScreenplayScenes.split(paragraphs)
+        var occurrences: [String: Int] = [:]
+        for scene in scenes {
+            occurrences[scene.heading, default: 0] += 1
+            let record = studioSession.workspace.sceneRecords.first { $0.order == scene.number - 1 && $0.heading == scene.heading }
+            let currentAnchor = record.map { "scene-" + $0.id.uuidString.lowercased() }
+                ?? "heading-" + String(LockedBundleStore.hash(scene.heading).prefix(16)) + "-\(occurrences[scene.heading]!)"
+            if currentAnchor == anchor, let paragraph = scene.paragraphs.first {
+                documentNavigation.finish(reference)
+                editorController.selectRange(NSRange(location: paragraph.range.location, length: 0))
+                editorController.focusEditor()
+                return
+            }
+        }
+        documentNavigation.finish(reference)
+        present(WorkbenchError.message("已打开分集，但引用的场景已改名、删除或重新编排，无法确认原位置。"))
     }
 
     /// Leaving the document: save trial edits, stop any request, clear the page.
@@ -1138,50 +1287,11 @@ struct MinimalScreenplayDocumentView: View {
     private var manuscriptToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             Button("试一笔", systemImage: "sparkles") { beginStroke() }
+                .labelStyle(.iconOnly)
                 .help("在光标处、所选文字或本集末尾试一笔；试稿出现在同一张纸上（⌘↩）")
                 .accessibilityLabel("试一笔")
                 .disabled(!canStroke || desk.isPreviewing || desk.isComposing || creativeSession?.isSending == true)
-            Button("依据与讨论", systemImage: "text.bubble") {
-                if showsCreativeInspector { showsCreativeInspector = false } else { openCreativeInspector() }
-            }
-            .help("这一轮的说明、原文依据、作者决定和往轮记录（⌥⌘I）")
-            .disabled(historicalRevision != nil || studioSession?.isCurrentDocument != true)
-            Button("故事记忆", systemImage: "books.vertical", action: openStoryMemory)
-                .help("回看已写正文、记录未来计划和尚未决定的问题")
-                .disabled(historicalRevision != nil || studioSession?.isCurrentDocument != true)
         }
-    }
-
-    private var scriptSidebar: some View {
-        let scenes = outlineCache.scenes(in: project.screenplayText)
-        return List {
-            Section("场次") {
-                if scenes.isEmpty {
-                    Text("无场次")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(scenes, id: \.index) { scene in
-                        Button {
-                            focusedSceneIndex = scene.index
-                        } label: {
-                            Text("\(scene.index + 1). \(FountainParser.displaySceneHeading(scene.heading))")
-                                .lineLimit(1)
-                                .foregroundStyle(focusedSceneIndex == scene.index ? Color.accentColor : Color.primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            if !conversionWarnings.isEmpty {
-                Section("提示") {
-                    ForEach(conversionWarnings) { warning in
-                        Text(warning.message)
-                            .font(.caption)
-                    }
-                }
-            }
-        }
-        .listStyle(.sidebar)
     }
 
     private func applyConvertedScript(
@@ -1238,39 +1348,55 @@ struct MinimalScreenplayDocumentView: View {
                 Text("\(editorController.currentPage) / \(editorController.pageCount) 页")
                     .monospacedDigit()
             }
-            Text("本集 \(outlineCache.wordCount(in: historicalRevision?.fountainText ?? project.screenplayText).formatted()) 字")
-                .monospacedDigit()
-                .help("本集全部文字，含场景标题与人物名；中文每字计 1，英文每词计 1，不计空格与标点。")
+            let frame = WorkFrameStore.shared.frame(for: project.id)
+            if historicalRevision == nil, frame.target != nil {
+                ScreenplayEpisodeTargetLabel(
+                    measure: outlineCache.measure(in: project.screenplayText, unit: frame.unit), frame: frame)
+            } else {
+                Text("本集 \(outlineCache.wordCount(in: historicalRevision?.fountainText ?? project.screenplayText).formatted()) 字")
+                    .monospacedDigit()
+                    .help("本集全部文字，含场景标题与人物名；中文每字计 1，英文每词计 1，不计空格与标点。")
+            }
             Text(isDocumentEdited ? "正在保存…" : "已保存").foregroundStyle(.secondary)
             Spacer(minLength: 4)
             if project.projectFormat != .shortDrama && historicalRevision == nil {
                 ScreenplayInputHint(controller: editorController)
                 Spacer(minLength: 4)
             }
-            Menu("导出 PDF") {
+            Menu {
                 Button("本集正文…") { exportEpisodePDF() }
                 Button("整剧 PDF 交付…") { exportProjectPDF() }
+                Button("Word 征稿版 (.docx)…") { openSubmissionExport() }
+                Button("Final Draft (.fdx)…") { exportFinalDraft() }
+                Button("原文 (.txt)…") { exportPlainText() }
+            } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
             }
-                .menuStyle(.borderedButton)
-                .controlSize(.small)
-                .accessibilityLabel("导出本集或整剧 PDF")
-                .disabled(historicalRevision != nil)
-            Button(action: showPaperColorPanel) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(paperColor.swatch)
-                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.3), lineWidth: 0.5))
-                        .frame(width: 11, height: 11)
-                    Text("纸色")
+            .labelStyle(.iconOnly)
+            .menuStyle(.borderedButton)
+            .controlSize(.small)
+            .help("导出本集 PDF、整剧 PDF、Word 征稿版、Final Draft 或原文文本")
+            .accessibilityLabel("导出")
+            .disabled(historicalRevision != nil)
+            Menu {
+                Picker("主题", selection: $themeID) {
+                    ForEach(EditorThemeStore.shared.all) { theme in
+                        Text(theme.title).tag(theme.id)
+                    }
                 }
+                .pickerStyle(.inline)
+                Toggle("总是使用浅色主题", isOn: $alwaysLightTheme)
+                Divider()
+                SettingsLink { Text("编辑主题…") }
+            } label: {
+                Label("主题", systemImage: "paintpalette")
             }
-            .buttonStyle(.borderless)
+            .labelStyle(.iconOnly)
+            .menuStyle(.borderlessButton)
             .fixedSize()
-            .contextMenu {
-                Button("恢复白纸", action: resetPaperToWhite).disabled(paperColor.isWhite)
-            }
-            .help("在 macOS 颜色面板里选纸色。只改屏幕上的纸，导出的 PDF 始终是白纸")
-            .accessibilityLabel("纸张颜色，打开颜色面板")
+            .help("主题：\(EditorThemeStore.shared.theme(themeID).title)。只改屏幕上的纸面与文字颜色，导出的 PDF 始终是白纸")
+            .accessibilityLabel("主题，决定纸面与文字颜色")
+            .accessibilityValue(EditorThemeStore.shared.theme(themeID).title)
             Menu {
                 Toggle("适合窗口宽度", isOn: $fitsPaperWidth)
                 ForEach(screenplayZoomValues, id: \.self) { value in
@@ -1278,8 +1404,11 @@ struct MinimalScreenplayDocumentView: View {
                 }
             } label: { Text("\(Int(zoom * 100))%").monospacedDigit() }
             .menuStyle(.borderlessButton).fixedSize()
+            .help("纸面缩放：\(Int(zoom * 100))%；可选择适合窗口宽度")
+            .accessibilityLabel("纸面缩放")
+            .accessibilityValue("\(Int(zoom * 100))%")
         }
-        .font(.caption)
+        .interfaceFont(.caption)
         .padding(.horizontal, 12)
         .frame(minHeight: 34)
         .studioGlassSurface(cornerRadius: 12)
@@ -1344,16 +1473,16 @@ struct MinimalScreenplayDocumentView: View {
                 showingPasteConvertSheet = true
             },
             tidyEpisodeElements: {},
-            exportFountain: {},
+            exportFountain: { exportPlainText() },
             exportFinalDraft: {
-                exportEpisodePDF()
+                exportFinalDraft()
             },
             exportMarkdown: {},
             exportPDF: {
                 exportEpisodePDF()
             },
             exportProjectPDF: { exportProjectPDF() },
-            exportDOCX: {},
+            exportDOCX: { openSubmissionExport() },
             currentElementName: activeCursor.elementName,
             currentElementFontName: currentElementStyle.fontName,
             currentElementFontStyle: currentElementStyle.fontStyle,
@@ -1500,9 +1629,10 @@ struct MinimalScreenplayDocumentView: View {
             setFitsWidth: { fitsPaperWidth = $0 },
             setShowsRuler: { showsRuler = $0 },
             setShowsInvisibles: { showsInvisibles = $0 },
-            paperIsWhite: paperColor.isWhite,
-            showPaperColors: showPaperColorPanel,
-            resetPaperToWhite: resetPaperToWhite,
+            themeID: themeID,
+            setTheme: { themeID = $0 },
+            alwaysLightTheme: alwaysLightTheme,
+            setAlwaysLightTheme: { alwaysLightTheme = $0 },
             typewriterEnabled: typewriterEnabled,
             setTypewriterEnabled: { typewriterEnabled = $0 },
             typewriterMark: typewriterMark,
@@ -1576,29 +1706,37 @@ struct MinimalScreenplayDocumentView: View {
     }
 
     private var finalDraftExportDocument: FinalDraftDocument {
-        FinalDraftDocument(
-            xml: validatedFinalDraftXML ?? FinalDraftXMLExporter.xml(
-                title: project.title,
-                screenplayText: project.screenplayText,
-                paragraphAssignments: workspaceState?.documentElementAssignments ?? [],
-                elementStyles: workspaceState?.elementStyles
-                    ?? ScreenplayElementStyleDefinition.defaultStyles,
-                options: studioSession?.documentOptions ?? ScreenplayDocumentOptions(),
-                productionOptions: studioSession?.productionOptions
-            )
-        )
+        FinalDraftDocument(xml: finalDraftExportSnapshot ?? "")
+    }
+
+    private func exportFinalDraft() {
+        guard historicalRevision == nil, !desk.isPreviewing, let studioSession,
+              boundDocumentID == project.currentDocumentID else { return }
+        do {
+            finalDraftExportSnapshot = try FinalDraftEditorExport.prepare(session: studioSession)
+            pendingExportKind = "finalDraftVerified"
+            exportingFinalDraft = true
+        } catch { present(error) }
+    }
+
+    private func exportPlainText() {
+        guard historicalRevision == nil, !desk.isPreviewing, let studioSession,
+              boundDocumentID == project.currentDocumentID else { return }
+        do {
+            plainTextExportSnapshot = try ScreenplayTextExport.capture(session: studioSession)
+            pendingExportKind = "plainText"
+            exportingPlainText = true
+        } catch { present(error) }
     }
 
     @MainActor
     private func configureDocument() async {
-        // The episode the author just left is 整理'd now, if they wrote in it.
-        if let previous = boundDocumentID, previous != project.currentDocumentID {
-            StoryDigestCoordinator.shared.noteLeft(projectID: project.id, episodeID: previous)
-        }
         let leftTrialUnsaved = !closeCreativeInspector()
         creativeSession = nil
         saveTask?.cancel()
         inkDismissTask?.cancel()
+        sceneCountTask?.cancel()
+        formatAuditTask?.cancel()
         if leftTrialUnsaved { presentUnsavedTrialNotice() }
 
         do {
@@ -1611,13 +1749,16 @@ struct MinimalScreenplayDocumentView: View {
             workspaceState = state
             var migratedBody = false
             for episode in project.episodes {
+                guard !episode.sourceFormat.preservesLiteralText else { continue }
                 let cleaned = FountainParser.elementFormattedText(FountainParser.finalDraftEditorText(episode.bodyText))
                 if cleaned != episode.bodyText {
                     episode.bodyText = cleaned
                     migratedBody = true
                 }
             }
-            let cleanedBody = FountainParser.elementFormattedText(FountainParser.finalDraftEditorText(project.screenplayText))
+            let cleanedBody = project.currentEpisode?.sourceFormat.preservesLiteralText == true
+                ? project.screenplayText
+                : FountainParser.elementFormattedText(FountainParser.finalDraftEditorText(project.screenplayText))
             if cleanedBody != project.screenplayText {
                 project.screenplayText = cleanedBody
                 project.currentEpisode?.bodyText = cleanedBody
@@ -1626,7 +1767,7 @@ struct MinimalScreenplayDocumentView: View {
             if migratedBody {
                 state.documentElementAssignments = Self.elementAssignments(for: project.screenplayText, format: project.projectFormat)
             }
-            if rewriteFinalDraftFingerprints(in: state) {
+            if project.currentEpisode?.sourceFormat.preservesLiteralText != true, rewriteFinalDraftFingerprints(in: state) {
                 migratedBody = true
             }
             if migratedBody {
@@ -1670,7 +1811,9 @@ struct MinimalScreenplayDocumentView: View {
                    !state.memoryLedger.entries.contains(where: {
                        $0.event.kind == "textCheckpoint"
                    }) {
-                    var baseline = Self.screenplayMemoryIndex(for: project.screenplayText)
+                    var baseline = Self.screenplayMemoryIndex(for: project.screenplayText,
+                        overrides: ScreenplayScenes.headingOverrides(assignments: state.documentElementAssignments,
+                                                                    styles: state.elementStyles))
                     baseline["revision"] = "0"
                     baseline["reason"] = "baselineMigration"
                     baseline["screenplayFingerprint"] = scriptFingerprint(
@@ -1699,7 +1842,7 @@ struct MinimalScreenplayDocumentView: View {
     private func screenplayDidChange(from oldValue: String, to newValue: String) {
         creativeSession?.noteDocumentChanged(newValue)
         guard oldValue != newValue else { return }
-        let cleaned = FountainParser.finalDraftEditorText(newValue)
+        let cleaned = project.currentEpisode?.sourceFormat.preservesLiteralText == true ? newValue : FountainParser.finalDraftEditorText(newValue)
         if cleaned != newValue {
             project.screenplayText = cleaned
             project.currentEpisode?.bodyText = cleaned
@@ -1714,20 +1857,6 @@ struct MinimalScreenplayDocumentView: View {
         desk.lastFormalEditAt = .now
         scheduleFormatAudit(newValue)
         scheduleSave()
-        noteEpisodeEdited()
-    }
-
-    /// 正文整理 follows the writing: an episode the author edited is 整理'd
-    /// after a quiet spell or when they leave it. Browsing never triggers it.
-    private func noteEpisodeEdited() {
-        guard historicalRevision == nil, boundDocumentID == project.currentDocumentID,
-              let store = try? LockedBundleStore.project(project.id) else { return }
-        let project = project
-        let episodeID = project.currentDocumentID
-        StoryDigestCoordinator.shared.noteEdited(projectID: project.id, episodeID: episodeID, store: store,
-                                                 settings: aiSettings) {
-            Self.digestEpisode(episodeID, in: project)
-        }
     }
 
     /// The episode as it is now: the live text if it is open, its saved body if not.
@@ -1781,6 +1910,8 @@ struct MinimalScreenplayDocumentView: View {
     private func handleDisappear() {
         saveTask?.cancel()
         inkDismissTask?.cancel()
+        formatAuditTask?.cancel()
+        sceneCountTask?.cancel()
         saveNow(checkpoint: true)
     }
 
@@ -1798,6 +1929,7 @@ struct MinimalScreenplayDocumentView: View {
         if notification.userInfo?["resetAssignments"] as? Bool != false {
             workspaceState?.documentElementAssignments = []
         }
+        elementStyleRevision += 1
         revisionCheckpointText = text
         lastCheckpointAt = .now
         saveNow(checkpoint: false, textOverride: text)
@@ -1950,11 +2082,12 @@ struct MinimalScreenplayDocumentView: View {
         let counts = sceneCounts
         guard !counts.isCounting else { return }
         counts.isCounting = true
-        Task { @MainActor in
+        sceneCountTask = Task { @MainActor in
             let found = await Task.detached(priority: .utility) {
                 (FountainParser.scenes(in: previous).count, FountainParser.scenes(in: current).count)
             }.value
             counts.isCounting = false
+            guard !Task.isCancelled else { return }
             counts.store(found.0, of: previous)
             counts.store(found.1, of: current)
             guard found.1 > found.0, project.screenplayText == current,
@@ -1969,18 +2102,30 @@ struct MinimalScreenplayDocumentView: View {
     private func recordCheckpointMemory(of text: String, in state: ScreenplayWorkspaceState,
                                         payload: [String: String]) {
         let context = modelContext
+        let container = context.container
+        let documentID = state.projectID
+        let overrides = ScreenplayScenes.headingOverrides(assignments: state.documentElementAssignments,
+                                                         styles: state.elementStyles)
         Task { @MainActor in
             let index = await Task.detached(priority: .utility) {
-                Self.screenplayMemoryIndex(for: text)
+                Self.screenplayMemoryIndex(for: text, overrides: overrides)
             }.value
-            state.appendMemoryEvent(kind: "textCheckpoint",
-                                    payload: index.merging(payload) { _, new in new })
-            try? ProjectPersistenceStore.savePendingChanges(in: context)
+            // A context does not retain its container. The editor can close
+            // during indexing; retain the store, then resolve a fresh model
+            // instead of touching a reference invalidated by reset/deletion.
+            withExtendedLifetime(container) {
+                guard let current = try? ProjectPersistenceStore.existingScreenplayState(documentID: documentID, in: context),
+                      !current.isDeleted else { return }
+                current.appendMemoryEvent(kind: "textCheckpoint",
+                                          payload: index.merging(payload) { _, new in new })
+                try? context.save()
+            }
         }
     }
 
-    nonisolated private static func screenplayMemoryIndex(for text: String) -> [String: String] {
-        let scenes = FountainParser.scenes(in: text)
+    nonisolated private static func screenplayMemoryIndex(for text: String,
+        overrides: [FountainSceneHeadingOverride] = []) -> [String: String] {
+        let scenes = FountainParser.scenes(in: text, overrides: overrides)
         let characters = Set(scenes.flatMap(\.characterNames)).sorted()
         let paragraphs = FountainParser.paragraphs(in: text)
             .filter { !$0.trimmedText.isEmpty }
@@ -2158,6 +2303,7 @@ struct MinimalScreenplayDocumentView: View {
         }
         pendingExportKind = ""
         validatedFinalDraftXML = nil
+        finalDraftExportSnapshot = nil
     }
 
     private func exportProjectPDF() {
@@ -2169,23 +2315,99 @@ struct MinimalScreenplayDocumentView: View {
             let store = try LockedBundleStore.project(project.id)
             let workshop = try workshopSession?.document ?? WorkshopStore.existing(store)
             let plan = studioSession?.planningController?.plan ?? SeriesStoryPlanStore.read(projectID: project.id) ?? ScreenplayStoryPlan()
-            let snapshot = ProjectDeliveryExport.snapshot(project: project, plan: plan, workshop: workshop)
-            guard let folder = try ProjectDeliveryExport.promptAndWrite(snapshot) else { return }
+            let snapshot = ProjectDeliveryExport.snapshot(project: project, plan: plan, workshop: workshop,
+                                                          printSources: try episodePrintSources())
+            guard let folder = try ProjectDeliveryExport.promptAndWrite(snapshot, watermark: studioSession?.documentOptions.watermarkText ?? "") else { return }
             presentInk("整剧 PDF 已交付到 \(folder.lastPathComponent)。", autoDismissAfter: 6)
         } catch {
             present(error)
         }
     }
 
+    private func openSubmissionExport() {
+        guard historicalRevision == nil, !desk.isPreviewing, studioSession != nil else { return }
+        showingSubmissionExport = true
+    }
+
+    /// Word 征稿版范围里的集：本集用纸面上的正文和版式；全剧和前几集用整剧交付的那一份，
+    /// 每一集按它自己的元素样式，没有正文的集不写进去，告诉作者是哪几集。
+    private func submissionEpisodes(_ scope: ScreenplaySubmissionExportSheet.Scope,
+                                    count: Int) throws -> ScreenplaySubmissionExportSheet.Episodes {
+        guard historicalRevision == nil, let session = studioSession, session.isCurrentDocument else {
+            throw WorkbenchError.message("正文尚未准备好，请稍后再导出。")
+        }
+        guard session.planningController?.flushTextEdits() != false else {
+            throw WorkbenchError.message("大纲里的修改还没有写回，请稍后再导出。")
+        }
+        saveNow(checkpoint: false)
+        guard !isDocumentEdited else { throw WorkbenchError.message("正文还没有保存好，请稍后再导出。") }
+        if scope == .current {
+            guard let episode = project.currentEpisode else { throw WorkbenchError.message("请先选择一集。") }
+            let print = ManuscriptExport.EpisodePrint(assignments: session.paragraphAssignments,
+                                                      styles: session.workspace.elementStyles,
+                                                      document: session.documentOptions,
+                                                      production: session.productionOptions)
+            return .init(episodes: [.init(heading: ScreenplaySubmission.heading(ordinal: episode.ordinal, title: episode.title),
+                                          text: project.screenplayText, print: print)],
+                         missing: [])
+        }
+        let store = try LockedBundleStore.project(project.id)
+        let workshop = try workshopSession?.document ?? WorkshopStore.existing(store)
+        let plan = session.planningController?.plan ?? SeriesStoryPlanStore.read(projectID: project.id) ?? ScreenplayStoryPlan()
+        let snapshot = ProjectDeliveryExport.snapshot(project: project, plan: plan, workshop: workshop,
+                                                      printSources: try episodePrintSources())
+        let slices = snapshot.episodes.sorted { $0.ordinal < $1.ordinal }
+            .filter { scope == .all || $0.ordinal <= count }
+        let fallback = ManuscriptExport.EpisodePrint(
+            document: ScreenplayStudioSession.documentOptions(data: Data(), format: project.projectFormat))
+        let written = slices.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return .init(episodes: written.map {
+                         .init(heading: ScreenplaySubmission.heading(ordinal: $0.ordinal, title: $0.title),
+                               text: $0.text, print: $0.print ?? fallback)
+                     },
+                     missing: slices.filter { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(\.ordinal))
+    }
+
+    /// 每一集打印版用的元素指定、样式和文档选项。当前这一集用纸面上的；别的集用它存下的，
+    /// 从没打开过的集不在这里，交付时按默认版式排。
+    private func episodePrintSources() throws -> [UUID: ManuscriptExport.EpisodePrint] {
+        var sources: [UUID: ManuscriptExport.EpisodePrint] = [:]
+        for episode in project.episodes {
+            if let session = studioSession, session.isCurrentDocument, episode.id == session.workspace.projectID {
+                sources[episode.id] = .init(assignments: session.paragraphAssignments, styles: session.workspace.elementStyles,
+                                            document: session.documentOptions, production: session.productionOptions)
+            } else if let state = try ProjectPersistenceStore.existingScreenplayState(documentID: episode.id, in: modelContext) {
+                sources[episode.id] = .init(
+                    assignments: state.documentElementAssignments,
+                    styles: state.elementStyles,
+                    document: ScreenplayStudioSession.documentOptions(data: state.documentOptionsData, format: project.projectFormat),
+                    production: ScreenplayStudioSession.productionOptions(data: state.productionOptionsData)
+                )
+            }
+        }
+        return sources
+    }
+
     private func exportEpisodePDF() {
         saveNow(checkpoint: false)
+        guard !isDocumentEdited else { return }
         guard let episode = project.currentEpisode else {
             present(WorkbenchError.message("请先选择一集。"))
             return
         }
         do {
-            let names = (try? LockedBundleStore.project(project.id)).map(ManuscriptExport.characterNames) ?? []
-            let file = ManuscriptExport.episodeFile(project: project, episode: episode, names: names)
+            guard let session = studioSession, session.isCurrentDocument else {
+                throw WorkbenchError.message("正文尚未准备好，请稍后再导出。")
+            }
+            let file = try ManuscriptExport.screenplayFile(
+                projectTitle: project.title,
+                part: "第\(episode.ordinal)集",
+                text: project.screenplayText,
+                assignments: session.paragraphAssignments,
+                styles: session.workspace.elementStyles,
+                document: session.documentOptions,
+                production: session.productionOptions
+            )
             guard let url = try ManuscriptExport.promptAndWrite(file) else { return }
             presentInk("已写入 \(url.lastPathComponent)。", autoDismissAfter: 4)
         } catch {
@@ -2245,6 +2467,21 @@ private final class ScreenplayOutlineCache {
             wordCountValue = ManuscriptWordCount.count(in: text)
         }
         return wordCountValue
+    }
+
+    private var measureText: String?
+    private var measureUnit = WorkFrame.Unit.characters
+    private var measureValue = 0.0
+
+    /// The episode's length in the 作品框架's unit, also once per text.
+    func measure(in text: String, unit: WorkFrame.Unit) -> Double {
+        if unit == .characters { return Double(wordCount(in: text)) }
+        if measureText != text || measureUnit != unit {
+            measureText = text
+            measureUnit = unit
+            measureValue = WorkFrame.measure(text, in: unit)
+        }
+        return measureValue
     }
 
     func counts(

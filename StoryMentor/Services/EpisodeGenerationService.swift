@@ -105,50 +105,11 @@ enum EpisodeGenerationService {
         return candidate
     }
 
-    /// Revise the existing candidate. The previous candidate file stays on disk.
-    static func tune(project: StoryProject, request: String, candidate: EpisodeCandidate, review: ConsistencyReview?, store: LockedBundleStore, client: any StoryAICompleting) async throws -> EpisodeCandidate {
-        guard let episode = project.currentEpisode else { throw WorkbenchError.message("请先选择一集。") }
-        ScreenplayEditorSync.flush(projectID: project.id)
-        let baseline = LockedBundleStore.hash(project.screenplayText)
-        let lockHash = try contextHash(store: store)
-        let input = try tuneInput(project: project, request: request, candidate: candidate, review: review, store: store)
-        let response = try await client.perform(task: .reviseEpisode, input: input, store: store, revising: nil).content
-        try Task.checkCancellation()
-        try validateOutput(response, ordinal: episode.ordinal)
-        let tuned = EpisodeCandidate(id: UUID(), episodeID: episode.id, ordinal: episode.ordinal,
-            baselineHash: baseline, lockHash: lockHash, text: response, createdAt: .now)
-        try save(tuned, store: store)
-        return tuned
-    }
-
     static func tuneInput(project: StoryProject, request: String, candidate: EpisodeCandidate, review: ConsistencyReview?, store: LockedBundleStore) throws -> String {
         guard let episode = project.currentEpisode, episode.id == candidate.episodeID, episode.ordinal == candidate.ordinal else {
             throw WorkbenchError.message("微调目标不是当前集。")
         }
         return try tuneInput(episode: episode, adoptedText: project.screenplayText, project: project, request: request, candidate: candidate, review: review, store: store)
-    }
-
-    /// Revises one saved episode without switching the author's current episode or adopting the result.
-    static func tuneEpisode(
-        episode: StoryEpisode,
-        adoptedText: String,
-        project: StoryProject,
-        request: String = "",
-        candidate: EpisodeCandidate,
-        review: ConsistencyReview?,
-        store: LockedBundleStore,
-        client: any StoryAICompleting
-    ) async throws -> EpisodeCandidate {
-        let baseline = LockedBundleStore.hash(adoptedText)
-        let lockHash = try contextHash(store: store)
-        let input = try tuneInput(episode: episode, adoptedText: adoptedText, project: project, request: request, candidate: candidate, review: review, store: store)
-        let response = try await client.perform(task: .reviseEpisode, input: input, store: store, revising: nil).content
-        try Task.checkCancellation()
-        try validateOutput(response, ordinal: episode.ordinal)
-        let tuned = EpisodeCandidate(id: UUID(), episodeID: episode.id, ordinal: episode.ordinal,
-            baselineHash: baseline, lockHash: lockHash, text: response, createdAt: .now)
-        try save(tuned, store: store)
-        return tuned
     }
 
     static func tuneInput(
@@ -222,45 +183,6 @@ enum EpisodeGenerationService {
         return lines.joined(separator: "\n")
     }
 
-    /// Writes a candidate for an episode that has no adopted body. Does not adopt or create a new episode.
-    static func writeMissingEpisode(
-        episode: StoryEpisode,
-        project: StoryProject,
-        store: LockedBundleStore,
-        client: any StoryAICompleting
-    ) async throws -> EpisodeCandidate {
-        let adopted = episode.bodyText
-        guard adopted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw WorkbenchError.message("这一集已有采用稿，不能当作缺集重写。")
-        }
-        let input = try missingEpisodeInput(episode: episode, project: project, store: store)
-        let response = try await client.perform(task: .writeEpisode, input: input, store: store, revising: nil).content
-        try Task.checkCancellation()
-        try validateOutput(response, ordinal: episode.ordinal)
-        let candidate = EpisodeCandidate(
-            id: UUID(), episodeID: episode.id, ordinal: episode.ordinal,
-            baselineHash: LockedBundleStore.hash(adopted),
-            lockHash: try contextHash(store: store),
-            text: response, createdAt: .now
-        )
-        try save(candidate, store: store)
-        return candidate
-    }
-
-    static func missingEpisodeInput(episode: StoryEpisode, project: StoryProject, store: LockedBundleStore) throws -> String {
-        let outline = try store.read(LockKind.outline.path)
-        let section = try SeriesPlanPolicy.episodeSection(outline, ordinal: episode.ordinal)
-        return """
-        任务：写本集，仅限第\(episode.ordinal)集。第一行必须为第\(episode.ordinal)集。只输出这一集的 Fountain 正文，不要解释，不要写其他集，不要写成已经采用。
-        按已锁大纲写这一集。已采用的旧正文若和已锁大纲冲突，以已锁大纲为准。尚未锁定的草稿不作为这一次的依据。
-        本集大纲切片（故事梗概、人物小传和全部分集大纲在上下文中，必须同时遵守）：
-        \(section)
-
-        全剧现有正文（只供衔接。旧稿与已锁大纲冲突时，不要照抄旧稿）：
-        \(ConsistencyReviewService.context(project))
-        """
-    }
-
     static func save(_ candidate: EpisodeCandidate, store: LockedBundleStore) throws {
         try store.write(String(decoding: JSONEncoder().encode(candidate), as: UTF8.self), to: "episodes/candidates/\(candidate.id.uuidString).json")
     }
@@ -281,14 +203,6 @@ enum EpisodeGenerationService {
         candidates(episodeID: episodeID, store: store).max { $0.createdAt < $1.createdAt }
     }
 
-    static func storedApproval(for candidate: EpisodeCandidate, store: LockedBundleStore) -> ConsistencyApproval? {
-        guard let url = try? store.url("research/reviews/\(candidate.id.uuidString).json"),
-              let data = try? Data(contentsOf: url),
-              let approval = try? JSONDecoder().decode(ConsistencyApproval.self, from: data),
-              approval.candidateID == candidate.id,
-              approval.candidateHash == LockedBundleStore.hash(candidate.text) else { return nil }
-        return approval
-    }
     static func adopt(_ candidate: EpisodeCandidate, project: StoryProject, context: ModelContext, store: LockedBundleStore) async throws {
         ScreenplayEditorSync.flush(projectID: project.id)
         guard project.currentEpisode?.id == candidate.episodeID,

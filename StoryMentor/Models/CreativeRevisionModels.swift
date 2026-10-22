@@ -22,6 +22,7 @@ nonisolated struct CreativeDocumentSnapshot: Codable, Equatable, Sendable {
     let title: String
     let text: String
     let contentHash: String
+    var sceneHeadingOverrides: [FountainSceneHeadingOverride]? = nil
 
     init(documentID: UUID, title: String = "", text: String) {
         self.documentID = documentID
@@ -80,13 +81,64 @@ nonisolated struct CreativeWritingGoal: Codable, Equatable, Sendable {
         }
     }
 
+    /// How far one stroke goes; the author chooses.
+    nonisolated enum Reach: String, Codable, CaseIterable, Sendable {
+        /// One action and its answer, or on to `stopAt` when the author named an event.
+        case exchange
+        /// 首尾帧: the author wrote the opening (before the caret) and the
+        /// ending (after it); the stroke fills the whole gap between them.
+        case bridge
+        /// From the end of the text (or an idea) to the end of the episode,
+        /// as its outline lays it out.
+        case episode
+
+        var title: String {
+            switch self {
+            case .exchange: "一个来回"
+            case .bridge: "首尾帧：补全到后文"
+            case .episode: "写完本集（按大纲）"
+            }
+        }
+
+        /// Whether a stroke of `kind` can go this far.
+        func fits(_ kind: Kind) -> Bool {
+            switch self {
+            case .exchange: true
+            case .bridge: kind == .insertion
+            case .episode: kind != .insertion
+            }
+        }
+    }
+
     let kind: Kind
     let stopAt: String?
+    let reach: Reach
 
-    init(kind: Kind, stopAt: String? = nil) {
+    init(kind: Kind, stopAt: String? = nil, reach: Reach = .exchange) {
         self.kind = kind
-        let value = stopAt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.reach = reach.fits(kind) ? reach : .exchange
+        // An event to stop at belongs to a short stroke only.
+        let value = self.reach == .exchange ? stopAt?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         self.stopAt = value?.isEmpty == false ? value : nil
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, stopAt, reach }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        // Rounds saved before 首尾帧 went only one exchange or to an event.
+        self.init(kind: try values.decode(Kind.self, forKey: .kind),
+                  stopAt: try values.decodeIfPresent(String.self, forKey: .stopAt),
+                  reach: try values.decodeIfPresent(Reach.self, forKey: .reach) ?? .exchange)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(kind, forKey: .kind)
+        try values.encodeIfPresent(stopAt, forKey: .stopAt)
+        // Written only when it is not what every older round meant: a saved
+        // round encodes to the same bytes again, so its checksum still holds.
+        if reach != .exchange { try values.encode(reach, forKey: .reach) }
     }
 }
 
@@ -147,13 +199,19 @@ nonisolated struct CreativeIntent: Codable, Equatable, Identifiable, Sendable {
     let storyMaterials: [CreativeStoryMaterial]?
     /// This episode's timeline as it stood for this request.
     let episodePlan: CreativeEpisodePlan?
+    /// 八卦周天演算法全流程产出的推演成果（中宫立主脑、生旦谱、周天八折、排场录、分集纪）
+    let baguaRitual: BaguaRitualRecord?
+    /// 当前写作对应的真实集数序号（如 1, 2, 3...）
+    let episodeOrdinal: Int?
 
     init(id: UUID = UUID(), projectID: UUID, instruction: String,
          mode: CreativeRevisionMode = .refine, scope: [CreativeWriteScope],
          preservations: [String] = [], protectedSpans: [CreativeProtectedSpan] = [],
          decisions: [CreativeAuthorDecision] = [], writingGoal: CreativeWritingGoal? = nil,
          storyNotes: [CreativeStoryNote]? = nil, storyMaterials: [CreativeStoryMaterial]? = nil,
-         episodePlan: CreativeEpisodePlan? = nil) {
+         episodePlan: CreativeEpisodePlan? = nil,
+         baguaRitual: BaguaRitualRecord? = nil,
+         episodeOrdinal: Int? = nil) {
         self.id = id
         self.projectID = projectID
         self.instruction = instruction
@@ -166,6 +224,8 @@ nonisolated struct CreativeIntent: Codable, Equatable, Identifiable, Sendable {
         self.storyNotes = storyNotes
         self.storyMaterials = storyMaterials
         self.episodePlan = episodePlan
+        self.baguaRitual = baguaRitual
+        self.episodeOrdinal = episodeOrdinal
     }
 }
 

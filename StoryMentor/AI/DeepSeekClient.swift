@@ -8,14 +8,6 @@ nonisolated struct StoryAICompletion: Sendable {
     var usageReported = true
 }
 
-/// Provider output before recording a task-specific usage entry.
-nonisolated struct AIProviderCompletion: Sendable {
-    let content: String
-    let model: String
-    let usage: TokenUsage
-    let usageReported: Bool
-}
-
 /// Test doubles can implement this. The real client is `DeepSeekClient`.
 protocol StoryAICompleting {
     func perform(
@@ -86,7 +78,7 @@ struct DeepSeekClient: StoryAIProgressCompleting {
     """
 
     private static let creativeLanguagePolicy = """
-    与作者交流默认使用简体中文。剧本试稿保持原稿的语言、字形与必要空格换行，
+    与作者交流默认使用简体中文。写作试稿保持原稿的语言、字形与必要空格换行，
     除非作者明确要求翻译；从正文复制的逐字引用不得转换语言、字形或标点。
     """
 
@@ -119,14 +111,16 @@ struct DeepSeekClient: StoryAIProgressCompleting {
                  requestID: UUID?) async throws -> StoryAICompletion {
         guard task != .connection else { throw WorkbenchError.message("请使用固定的连接测试入口。") }
         let prompt = try PromptAssembler.prepare(task: task, input: input, store: store, revising: revising, context: context)
-        let json = task == .creativeWriting || task == .storyDigest || task == .materialWriting || task == .selectionAssistant || task.isWorkshop || task.draftsSeries || task == .structuredEpisode || task == .consistencyReview || task == .auditCanon || task == .reviseCanon || task == .extractScript || task == .analyzeImportedScript || task == .dramaticDirective
+        let json = task == .libraryBrainstorm || task.readsBoard || task.onScriptDesk || task == .libraryWriting || task == .creativeWriting || task == .storyDigest || task == .translateScreenplay || task == .designCharacterNames || task == .materialWriting || task == .selectionAssistant || task.isWorkshop || task.draftsSeries || task == .structuredEpisode || task == .consistencyReview || task == .auditCanon || task == .reviseCanon || task == .extractScript || task == .analyzeImportedScript || task == .dramaticDirective
         let raw = try await complete(
             prompt: prompt,
             maxTokens: 12000,
             jsonMode: json,
-            preserveSourceText: task == .analyzeImportedScript || task == .creativeWriting || task == .storyDigest
+            temperature: task.temperature,
+            preserveSourceText: task == .libraryBrainstorm || task.readsBoard || task.onScriptDesk || task == .libraryWriting || task == .analyzeImportedScript || task == .creativeWriting || task == .storyDigest
+                || task == .translateScreenplay || task == .designCharacterNames
                 || task == .materialWriting,
-            retryHTTPStatuses: task != .analyzeImportedScript && task != .creativeWriting && task != .materialWriting,
+            retryHTTPStatuses: task != .libraryBrainstorm && task != .libraryWriting && task != .analyzeImportedScript && task != .creativeWriting && task != .materialWriting,
             traceStore: store,
             traceTask: task,
             webRequestID: requestID
@@ -155,7 +149,7 @@ struct DeepSeekClient: StoryAIProgressCompleting {
         webRequestID: UUID? = nil
     ) async throws -> RawCompletion {
         if configuration.provider == .deepSeekWeb || configuration.provider == .geminiSafari {
-            let languagePolicy = traceTask == .creativeWriting || traceTask == .storyDigest || traceTask == .materialWriting
+            let languagePolicy = traceTask == .libraryBrainstorm || traceTask?.readsBoard == true || traceTask?.onScriptDesk == true || traceTask == .libraryWriting || traceTask == .creativeWriting || traceTask == .storyDigest || traceTask == .materialWriting || traceTask == .translateScreenplay || traceTask == .designCharacterNames
                 ? Self.creativeLanguagePolicy : Self.simplifiedChinesePolicy
             let text = prompt.messages.map { "\($0.role.uppercased()):\n\($0.content)" }.joined(separator: "\n\n")
                 + "\n\n" + languagePolicy + (jsonMode ? "\n只输出完整合法 JSON。" : "")
@@ -338,7 +332,8 @@ struct DeepSeekClient: StoryAIProgressCompleting {
 
         let payload = ChatRequest(
             model: configuration.model,
-            messages: task == .creativeWriting || task == .storyDigest || task == .materialWriting
+            messages: task == .libraryBrainstorm || task?.readsBoard == true || task?.onScriptDesk == true || task == .libraryWriting || task == .creativeWriting || task == .storyDigest || task == .materialWriting
+                || task == .translateScreenplay || task == .designCharacterNames
                 ? messages + [.init(role: "system", content: Self.creativeLanguagePolicy)]
                 : messages.appendingSimplifiedChinesePolicy,
             thinking: configuration.provider.supportsDeepSeekThinking

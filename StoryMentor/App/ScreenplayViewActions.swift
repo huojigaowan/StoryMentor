@@ -32,10 +32,11 @@ struct ScreenplayViewActions {
     let setFitsWidth: (Bool) -> Void
     let setShowsRuler: (Bool) -> Void
     let setShowsInvisibles: (Bool) -> Void
-    let paperIsWhite: Bool
-    /// Opens the macOS colour panel for the paper.
-    let showPaperColors: () -> Void
-    let resetPaperToWhite: () -> Void
+    /// 主题: the paper and ink come from the 文库's theme.
+    let themeID: String
+    let setTheme: (String) -> Void
+    let alwaysLightTheme: Bool
+    let setAlwaysLightTheme: (Bool) -> Void
     /// 打字机：启用后打字时把打字位置保持在约三分之一处；标记为框、线或无。
     let typewriterEnabled: Bool
     let setTypewriterEnabled: (Bool) -> Void

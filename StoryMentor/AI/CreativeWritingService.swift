@@ -7,13 +7,15 @@ nonisolated struct CreativeWritingReply: Sendable {
     let contextFingerprint: String
     let evidence: [CreativeEvidenceReference]
     let coverage: CreativeContextCoverage
+    let referenceInventory: CreativeReferenceInventory?
 
     init(reply: String, replacement: String?, readDocumentIDs: [UUID] = [],
          contextFingerprint: String = "", evidence: [CreativeEvidenceReference] = [],
-         coverage: CreativeContextCoverage = .init()) {
+         coverage: CreativeContextCoverage = .init(), referenceInventory: CreativeReferenceInventory? = nil) {
         self.reply = reply; self.replacement = replacement
         self.readDocumentIDs = readDocumentIDs; self.contextFingerprint = contextFingerprint
         self.evidence = evidence; self.coverage = coverage
+        self.referenceInventory = referenceInventory
     }
 }
 
@@ -46,10 +48,11 @@ enum CreativeWritingService {
         )
         try Task.checkCancellation()
         progress?("正在核对回复格式与原文引用…")
-        return try decode(completion.content, packet: packet)
+        return try decode(completion.content, packet: packet, requestIntent: intent)
     }
 
-    static func decode(_ content: String, packet: CreativeWritingContextPacket) throws -> CreativeWritingReply {
+    static func decode(_ content: String, packet: CreativeWritingContextPacket,
+                       requestIntent: CreativeIntent? = nil) throws -> CreativeWritingReply {
         let normalized = try GeminiWebBridge.normalizedJSON(content)
         let response: Response
         do {
@@ -86,7 +89,8 @@ enum CreativeWritingService {
         return CreativeWritingReply(
             reply: response.reply + qualification, replacement: response.proposal,
             readDocumentIDs: packet.readDocumentIDs, contextFingerprint: packet.fingerprint,
-            evidence: verified, coverage: packet.coverage
+            evidence: verified, coverage: packet.coverage,
+            referenceInventory: try? CreativeReferenceInventory(input: packet.input, requestIntent: requestIntent)
         )
     }
 

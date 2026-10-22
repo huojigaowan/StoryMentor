@@ -6,8 +6,7 @@ struct ScreenplayDocumentReference: Identifiable, Hashable {
     let title: String
 }
 
-/// The screenplay paper owns no visible chrome. All document, element and
-/// quiet-assistance operations enter through native macOS commands instead.
+/// Focused operations shared by the page, its shortcuts and menu-only tools.
 struct ScreenplayFocusedActions {
     let canEdit: Bool
     let canPolishSelection: Bool
@@ -154,6 +153,11 @@ struct ScreenplayCommands: Commands {
     @FocusedValue(\.screenplayEditorActions) private var editor
 
     var body: some Commands {
+        if actions != nil { screenplayMenus }
+    }
+
+    @CommandsBuilder
+    private var screenplayMenus: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("新建项目") { actions?.newProject() }
                 .keyboardShortcut("n", modifiers: [.command])
@@ -195,19 +199,10 @@ struct ScreenplayCommands: Commands {
             Divider()
             Button("导入文本…") { actions?.importScreenplay() }
                 .disabled(actions == nil)
-            Button("导入稿拆解…") { NotificationCenter.default.post(name: .storyMentorScriptAnalysis, object: nil) }
-                .disabled(actions == nil)
             Button("粘贴转换…") { actions?.pasteConvert() }
-                .disabled(actions == nil)
-            Button("导出本集 PDF…") { actions?.exportPDF() }
-                .disabled(actions == nil)
-            Button("导出整剧 PDF 交付…") { actions?.exportProjectPDF() }
                 .disabled(actions == nil)
 
             Divider()
-            Button("打印选项与预览…") { actions?.perform(.print) }
-                .keyboardShortcut("p", modifiers: [.command])
-                .disabled(actions == nil)
             Button("标题页…") { actions?.perform(.titlePage) }
                 .disabled(actions == nil)
             Button("水印…") { actions?.perform(.watermark) }
@@ -216,6 +211,13 @@ struct ScreenplayCommands: Commands {
             Button("存为版本快照…") { actions?.perform(.saveVersion) }
                 .disabled(actions == nil)
             Button("稿件比较…") { actions?.perform(.compareVersion) }
+                .disabled(actions == nil)
+        }
+
+        // 使用系统打印位置，避免同时出现系统“打印”和剧本打印入口。
+        CommandGroup(replacing: .printItem) {
+            Button("打印选项与预览…") { actions?.perform(.print) }
+                .keyboardShortcut("p", modifiers: [.command])
                 .disabled(actions == nil)
         }
 
@@ -251,10 +253,9 @@ struct ScreenplayCommands: Commands {
             .disabled(actions == nil)
         }
 
-        // 插入：注释、替代台词、无对白人物、文档标签。
+        // Element changes live in the paper's element picker and native editor keys.
+        // 插入：替代台词、无对白人物、文档标签。
         CommandMenu("插入") {
-            Button("剧本注释") { actions?.perform(.insertNote) }
-                .disabled(actions == nil)
             Button("替代台词") { actions?.perform(.insertAlternateDialogue) }
                 .disabled(actions == nil)
             Divider()
@@ -280,6 +281,8 @@ struct ScreenplayCommands: Commands {
                 .disabled(actions == nil)
             Button("中文人名库…") { actions?.perform(.nameDatabase) }
                 .disabled(actions == nil)
+            Button("英文人名库…") { actions?.perform(.englishNameDatabase) }
+                .disabled(actions == nil)
             Divider()
             Button("角色分场打印…") { actions?.perform(.characterBreakdown) }
                 .disabled(actions == nil)
@@ -290,34 +293,6 @@ struct ScreenplayCommands: Commands {
         }
 
         CommandMenu("格式") {
-            Button("自定义元素与排版…") { editor?.customizeElements() }
-                .keyboardShortcut("e", modifiers: [.command])
-                .disabled(editor?.canEdit != true)
-            Menu("更改元素为") {
-                elementButton("常规", styleID: ScreenplayElementStyleID.general, key: "0")
-                elementButton("场景标题", styleID: ScreenplayElementStyleID.sceneHeading, key: "1")
-                elementButton("动作", styleID: ScreenplayElementStyleID.action, key: "2")
-                elementButton("人物", styleID: ScreenplayElementStyleID.character, key: "3")
-                elementButton("括注", styleID: ScreenplayElementStyleID.parenthetical, key: "4")
-                elementButton("对白", styleID: ScreenplayElementStyleID.dialogue, key: "5")
-                elementButton("转场", styleID: ScreenplayElementStyleID.transition, key: "6")
-                elementButton("镜头", styleID: ScreenplayElementStyleID.shot, key: "7")
-                Divider()
-                elementButtonWithoutShortcut("双人对白", styleID: ScreenplayElementStyleID.dualDialogue)
-                elementButtonWithoutShortcut("歌词", styleID: ScreenplayElementStyleID.lyrics)
-                elementButtonWithoutShortcut("段落标题", styleID: ScreenplayElementStyleID.section)
-                elementButton("梗概", styleID: ScreenplayElementStyleID.synopsis, key: "0", modifiers: [.command, .control])
-                elementButton("注释", styleID: ScreenplayElementStyleID.note, key: "4", modifiers: [.command, .control])
-                elementButtonWithoutShortcut("强制分页", styleID: ScreenplayElementStyleID.pageBreak)
-                Divider()
-                Button("选择剧本元素…") { editor?.showElementMenu() }
-                    .disabled(editor?.canEdit != true)
-            }
-            Divider()
-            Text("当前元素 · \(editor?.currentElementName ?? "动作")")
-
-            Divider()
-
             Menu("字体类型 · \(editor?.currentElementFontName ?? "Courier Final Draft")") {
                 ForEach(editor?.availableFontNames ?? [], id: \.self) { fontName in
                     Button {
@@ -449,28 +424,5 @@ struct ScreenplayCommands: Commands {
             return standardSizes
         }
         return (standardSizes + [currentValue]).sorted()
-    }
-
-    private func elementButton(
-        _ title: String,
-        styleID: String,
-        key: KeyEquivalent,
-        modifiers: EventModifiers = [.command]
-    ) -> some View {
-        Button { editor?.applyElement(styleID) } label: {
-            checkedLabel(title, isSelected: editor?.currentElementName == title)
-        }
-            .keyboardShortcut(key, modifiers: modifiers)
-            .disabled(editor?.canEdit != true)
-    }
-
-    private func elementButtonWithoutShortcut(
-        _ title: String,
-        styleID: String
-    ) -> some View {
-        Button { editor?.applyElement(styleID) } label: {
-            checkedLabel(title, isSelected: editor?.currentElementName == title)
-        }
-            .disabled(editor?.canEdit != true)
     }
 }

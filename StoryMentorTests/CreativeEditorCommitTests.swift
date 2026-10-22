@@ -6,6 +6,22 @@ import Testing
 
 @MainActor
 struct CreativeEditorCommitTests {
+    @Test(arguments: [EpisodeScriptFormat.fdx, .plainText])
+    func literalImportedTextOutsideTheAISelectionSurvivesAdoptionAndUndo(format: EpisodeScriptFormat) throws {
+        let before = "@这是作者的字面文字\n\nINT. ROOM - DAY\n\n她等待。\n\n  保留缩进😀。"
+        let fixture = try CreativeCommitFixture(text: before)
+        defer { fixture.cleanup() }
+        fixture.episode.sourceFormat = format
+        let prepared = try fixture.preparedChange()
+        let expected = try #require(prepared.resultTexts[fixture.episode.id])
+        #expect(try CreativeEditorCommit.apply(prepared, session: fixture.session, store: fixture.store) == expected)
+        #expect(fixture.view.string.hasPrefix("@这是作者的字面文字\n"))
+        #expect(fixture.view.string.hasSuffix("  保留缩进😀。"))
+        fixture.coordinator.screenplayUndoManager.undo()
+        _ = fixture.controller.flushEditing()
+        #expect(fixture.view.string.utf16.elementsEqual(before.utf16))
+    }
+
     @Test func adoptionUsesTheLiveEditorAndNativeUndoRestoresDocumentMetadata() throws {
         let fixture = try CreativeCommitFixture()
         defer { fixture.cleanup() }

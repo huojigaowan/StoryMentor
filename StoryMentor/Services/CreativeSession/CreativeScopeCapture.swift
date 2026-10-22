@@ -38,7 +38,8 @@ enum CreativeScopeCapture {
     static func range(
         in text: String,
         selection: NSRange,
-        scope: CreativeCaptureScope
+        scope: CreativeCaptureScope,
+        overrides: [FountainSceneHeadingOverride] = []
     ) throws -> NSRange {
         // An in-place stroke goes after the caret's paragraph. Other new
         // writing is independent of the cursor and appends at the end.
@@ -66,8 +67,7 @@ enum CreativeScopeCapture {
         case .document:
             result = NSRange(location: 0, length: length)
         case .scene:
-            let headings = FountainParser.paragraphs(in: text)
-                .filter { $0.inferredType == .sceneHeading }
+            let headings = ResolvedScreenplaySceneIndex.headings(in: text, overrides: overrides)
                 .map(\.utf16Range.location)
             let start = headings.last(where: { $0 <= selection.location }) ?? 0
             let end = headings.first(where: { $0 > selection.location }) ?? length

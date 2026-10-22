@@ -69,6 +69,137 @@ struct ScreenplayScrollStabilityTests {
     }
 
 
+    @Test(arguments: [false, true])
+    func editingWithinAVisibleLineKeepsItsViewport(typewriter: Bool) async throws {
+        let prefix = String(repeating: "走廊里传来脚步声。\n\n", count: 30)
+        let text = prefix + "每天我都在这里等待消息" + String(repeating: "字", count: 6)
+            + "\n\n" + String(repeating: "远处传来汽笛声。\n\n", count: 10)
+        let harness = PaperHarness()
+        defer { harness.window.close() }
+        let fixture = LiveFormattingFixture(harness: harness, text: text, zoom: 1.25,
+                                            shortDrama: true, typewriter: typewriter)
+        let offset = prefix.utf16.count + 15
+        harness.paper.setSelectedRange(NSRange(location: offset, length: 0))
+        harness.paper.layoutSubtreeIfNeeded()
+        ScreenplayTextLayoutGeometry.ensureDocumentLayout(in: harness.paper)
+        harness.paper.layoutSubtreeIfNeeded()
+        let line = try #require(ScreenplayTextLayoutGeometry.line(atUTF16: offset, in: harness.paper))
+        harness.scroll(toY: line.rect.minY + harness.paper.textContainerOrigin.y - 220)
+        let before = harness.originY
+        #expect(before > 400)
+        func visibleRowY() throws -> CGFloat {
+            let row = try #require(ScreenplayTextLayoutGeometry.line(atUTF16: harness.paper.selectedRange().location, in: harness.paper))
+            return row.rect.minY + harness.paper.textContainerOrigin.y - harness.originY
+        }
+        let rowBefore = try visibleRowY()
+
+        // Editing the visible row must not snap it to the typewriter target on
+        // the first delete, or when the source crosses the old 20-character estimate.
+        for insertion in ["", "甲", "乙", "", "", "丙"] {
+            if insertion.isEmpty { harness.paper.deleteBackward(nil) }
+            else { harness.paper.insertText(insertion, replacementRange: harness.paper.selectedRange()) }
+            harness.paper.layoutSubtreeIfNeeded()
+            #expect(abs(harness.originY - before) < 2, "Immediate viewport moved with typewriter=\(typewriter)")
+            try await Task.sleep(for: .milliseconds(200))
+            harness.paper.layoutSubtreeIfNeeded()
+            #expect(abs(harness.originY - before) < 2, "Deferred viewport moved with typewriter=\(typewriter)")
+            #expect(abs(try visibleRowY() - rowBefore) < 2, "The text moved inside a stationary viewport")
+        }
+        let caret = harness.paper.selectedRange().location
+        harness.paper.setSelectedRange(NSRange(location: caret - 3, length: 3))
+        harness.paper.deleteBackward(nil)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(abs(harness.originY - before) < 2, "Deleting a same-row selection moved the viewport")
+
+        // Exercise marked text as the Chinese input method does, then commit it.
+        let expectedCommit = (harness.paper.string as NSString)
+            .replacingCharacters(in: harness.paper.selectedRange(), with: "中")
+        let fullParses = fixture.coordinator.paragraphCache.fullParseCount
+        for candidate in ["z", "zho", "zhong"] {
+            harness.paper.setMarkedText(candidate, selectedRange: NSRange(location: candidate.utf16.count, length: 0),
+                                       replacementRange: NSRange(location: NSNotFound, length: 0))
+            #expect(harness.paper.hasMarkedText())
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(abs(harness.originY - before) < 2, "Composition moved the viewport")
+        harness.paper.insertText("中", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!harness.paper.hasMarkedText())
+        #expect(harness.paper.string == expectedCommit)
+        #expect(fixture.coordinator.paragraphCache.fullParseCount == fullParses)
+        #expect(abs(harness.originY - before) < 2, "Committing Chinese text moved the viewport")
+        #expect(abs(try visibleRowY() - rowBefore) < 2, "Chinese commit moved the text on screen")
+        fixture.coordinator.dismissPicker()
+    }
+
+    @Test func editingWithHiddenFountainPrefixesKeepsTextOnScreen() async throws {
+        let prefix = String(repeating: "!走廊里传来脚步声，他停下来望向门口。\n\n", count: 70)
+        let harness = PaperHarness()
+        defer { harness.window.close() }
+        let fixture = LiveFormattingFixture(harness: harness,
+            text: prefix + "!每天都在这里等待消息。" + "\n\n" + String(repeating: "!远处传来汽笛声。\n\n", count: 15),
+            zoom: 1.25, shortDrama: true, typewriter: true)
+        let offset = prefix.utf16.count + 8
+        harness.paper.setSelectedRange(NSRange(location: offset, length: 0))
+        harness.paper.layoutSubtreeIfNeeded()
+        ScreenplayTextLayoutGeometry.ensureDocumentLayout(in: harness.paper)
+        harness.paper.layoutSubtreeIfNeeded()
+        let initial = try #require(ScreenplayTextLayoutGeometry.line(atUTF16: offset, in: harness.paper))
+        harness.scroll(toY: initial.rect.minY + harness.paper.textContainerOrigin.y - 220)
+        func screenY() throws -> CGFloat {
+            let row = try #require(ScreenplayTextLayoutGeometry.line(atUTF16: harness.paper.selectedRange().location, in: harness.paper))
+            return row.rect.minY + harness.paper.textContainerOrigin.y - harness.originY
+        }
+        let before = try screenY()
+        for value in ["甲", "乙", "丙"] {
+            harness.paper.insertText(value, replacementRange: harness.paper.selectedRange())
+            harness.paper.layoutSubtreeIfNeeded()
+            #expect(abs(try screenY() - before) < 2, "Typing moved the rendered row")
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(abs(try screenY() - before) < 2, "Deferred layout moved the rendered row")
+        }
+        fixture.coordinator.dismissPicker()
+    }
+
+    @Test func wrappingAndReturnStillFollowTheTypewriterRow() async throws {
+        let prefix = String(repeating: "走廊里传来脚步声。\n\n", count: 30)
+        let harness = PaperHarness()
+        defer { harness.window.close() }
+        let fixture = LiveFormattingFixture(harness: harness,
+            text: prefix + "等待消息" + "\n\n" + String(repeating: "远处传来汽笛声。\n\n", count: 10),
+            zoom: 1.25, shortDrama: true, typewriter: true)
+        harness.paper.setSelectedRange(NSRange(location: prefix.utf16.count + 4, length: 0))
+        harness.paper.layoutSubtreeIfNeeded()
+        ScreenplayTextLayoutGeometry.ensureDocumentLayout(in: harness.paper)
+        harness.paper.layoutSubtreeIfNeeded()
+        let initial = try #require(ScreenplayTextLayoutGeometry.line(atUTF16: harness.paper.selectedRange().location, in: harness.paper))
+        harness.scroll(toY: initial.rect.minY + harness.paper.textContainerOrigin.y - 220)
+        var wrapped = false
+        for _ in 0..<60 {
+            harness.paper.insertText("字", replacementRange: harness.paper.selectedRange())
+            let line = try #require(ScreenplayTextLayoutGeometry.line(atUTF16: harness.paper.selectedRange().location, in: harness.paper))
+            if line.range.location != initial.range.location {
+                wrapped = true
+                break
+            }
+        }
+        #expect(wrapped)
+        try await Task.sleep(for: .milliseconds(200))
+        func expectTarget(_ step: String) throws {
+            let caret = try #require(ScreenplayTextLayoutGeometry.caretRect(atUTF16: harness.paper.selectedRange().location, in: harness.paper))
+            let visibleY = caret.midY + harness.paper.textContainerOrigin.y - harness.originY
+            #expect(abs(visibleY - harness.scrollView.contentView.bounds.height / 3) < 3, "\(step): \(visibleY)")
+        }
+        try expectTarget("wrap")
+        harness.paper.deleteBackward(nil) // Merge back onto the preceding visual row.
+        try await Task.sleep(for: .milliseconds(200))
+        try expectTarget("delete")
+        harness.paper.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await Task.sleep(for: .milliseconds(200))
+        try expectTarget("return")
+        fixture.coordinator.dismissPicker()
+    }
+
     @Test func resizingThePaperDoesNotJumpToTheStart() {
         let harness = PaperHarness()
         harness.paper.string = String(repeating: "动作。他停下脚步。\n", count: 240)
@@ -168,7 +299,7 @@ private final class LiveFormattingFixture {
     let controller = FountainEditorController()
     var coordinator: FountainTextEditor.Coordinator!
 
-    init(harness: PaperHarness, text: String, zoom: Double, shortDrama: Bool) {
+    init(harness: PaperHarness, text: String, zoom: Double, shortDrama: Bool, typewriter: Bool = false) {
         self.text = text
         var options = ScreenplayDocumentOptions()
         if shortDrama { options.projectFormat = .shortDrama }
@@ -179,7 +310,7 @@ private final class LiveFormattingFixture {
             cursorContext: Binding(get: { self.cursor }, set: { self.cursor = $0 }),
             elementStyles: ScreenplayElementStyleDefinition.defaultStyles,
             controller: controller, focusSceneIndex: 0, zoomScale: zoom,
-            documentOptionsOverride: options)
+            documentOptionsOverride: options, typewriterEnabled: typewriter)
         coordinator = editor.makeCoordinator()
         let paper = harness.paper
         paper.zoomScale = zoom

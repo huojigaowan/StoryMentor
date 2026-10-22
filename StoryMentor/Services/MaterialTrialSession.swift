@@ -32,6 +32,10 @@ nonisolated struct MaterialTrialRecord: Codable, Equatable, Sendable {
     var draft: String?
     /// The last answer that came without a trial: a question or a remark.
     var lastReply = ""
+    /// Every beat-board card this round has sent. One no longer on the board
+    /// was deleted or rewritten, and the next request says so: the earlier
+    /// replies and the trial were written from it. nil in older records.
+    var boardSent: [MaterialBoardCard]?
 
     var activeRevision: Revision? { revisions.first { $0.number == activeNumber } }
 }
@@ -47,7 +51,7 @@ nonisolated struct KeptMaterialTrial: Equatable, Sendable {
 
 @MainActor
 @Observable
-final class MaterialTrialSession: StrokeRequestOwner {
+final class MaterialTrialSession: StrokeRequestOwner, WorkspaceBackupFlushing {
     nonisolated static let directory = "material-trials"
 
     let entryID: UUID
@@ -67,6 +71,7 @@ final class MaterialTrialSession: StrokeRequestOwner {
     init(entryID: UUID, store: LockedBundleStore) {
         self.entryID = entryID
         self.store = store
+        WorkspaceBackupFlushRegistry.register(self)
         if let raw = try? store.read(Self.path(entryID)),
            let saved = try? JSONDecoder().decode(MaterialTrialRecord.self, from: Data(raw.utf8)),
            saved.entryID == entryID, saved.schemaVersion == 1 {
@@ -107,6 +112,21 @@ final class MaterialTrialSession: StrokeRequestOwner {
         send(area: area, episode: episode, instruction: instruction, currentProposal: nil, settings: settings)
     }
 
+    /// A trial made without a model: 正文整理's columns put into the table.
+    func offer(title: String, text: String, proposal: String, reply: String, notes: [MaterialTrialNote]) {
+        guard !isSending else { return }
+        var made = MaterialTrialRecord(entryID: entryID, baseTitle: title, baseText: text,
+                                       scope: MaterialTrialScope(kind: .merge), notes: notes)
+        made.revisions = [.init(number: 1, request: "", reply: reply, proposal: proposal, createdAt: .now)]
+        made.activeNumber = 1
+        made.draft = proposal
+        record = made
+        isSetAside = false
+        followupDraft = ""
+        errorMessage = ""
+        save()
+    }
+
     /// The next request on the trial on the paper, edits included.
     func followUp(area: WorkshopArea, episode: Int?, settings: AISettingsStore) {
         let instruction = followupDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -117,8 +137,11 @@ final class MaterialTrialSession: StrokeRequestOwner {
     /// The same request again from the entry as it was, handled differently.
     func tryAnother(area: WorkshopArea, episode: Int?, settings: AISettingsStore) {
         guard let record else { return }
-        let last = record.activeRevision?.request ?? record.messages.last(where: { $0.role == "user" })?.text ?? ""
-        let instruction = (last.isEmpty ? "" : last + "\n") + "再试一版：同样的要求，换一种明显不同的处理。"
+        let again = "再试一版：同样的要求，换一种明显不同的处理。"
+        let asked = record.activeRevision?.request ?? record.messages.last(where: { $0.role == "user" })?.text ?? ""
+        // An earlier 再试一版 already carries the line; it goes in once.
+        let last = asked.components(separatedBy: "\n").filter { $0 != again }.joined(separator: "\n")
+        let instruction = (last.isEmpty ? "" : last + "\n") + again
         send(area: area, episode: episode, instruction: instruction, currentProposal: nil, settings: settings)
     }
 
@@ -150,19 +173,35 @@ final class MaterialTrialSession: StrokeRequestOwner {
         if let url = try? store.url(Self.path(entryID)) { try? FileManager.default.removeItem(at: url) }
     }
 
+    func flushForBackup() throws {
+        saveTask?.cancel()
+        guard let record else { return }
+        let data = try JSONEncoder().encode(record)
+        try store.write(String(decoding: data, as: UTF8.self), to: Self.path(entryID))
+    }
+
     func clearError() { errorMessage = "" }
 
     private func send(area: WorkshopArea, episode: Int?, instruction: String, currentProposal: String?,
                       settings: AISettingsStore) {
         guard let record, !isSending else { return }
         let request: MaterialWritingRequest
+        let board: MaterialBoard
         do {
+            // What the model cannot know it lacks is checked here: without the
+            // 作品框架's 类型 it would write the entry into a world it assumed.
+            guard try WorkFrameStore.read(store: store)?.hasGenre == true else {
+                throw WorkbenchError.message(WorkFrame.missingGenre)
+            }
             let materials = try StoryMaterialCatalog.current(store: store, episode: episode)
+            board = try StoryMaterialCatalog.board(store: store)
             request = MaterialWritingRequest(
                 entryID: entryID, area: area, title: record.baseTitle, text: record.baseText, scope: record.scope,
                 instruction: instruction, notes: record.notes,
                 conversation: record.messages.map { ChatMessage(role: $0.role, content: $0.text) },
-                currentProposal: currentProposal, materials: materials)
+                currentProposal: currentProposal, materials: materials,
+                references: materials.first(where: { $0.id == entryID })?.references ?? [],
+                board: board, droppedBoard: MaterialBoard.dropped(from: record.boardSent ?? [], now: board.cards))
             _ = try MaterialWritingService.prepare(request)
         } catch {
             errorMessage = error.localizedDescription
@@ -196,6 +235,7 @@ final class MaterialTrialSession: StrokeRequestOwner {
                 guard self.requestID == token, var current = self.record else { return }
                 current.messages.append(.init(role: "user", text: instruction.isEmpty ? current.scope.title : instruction))
                 current.messages.append(.init(role: "assistant", text: reply.reply))
+                current.boardSent = MaterialBoard.union(current.boardSent ?? [], board.cards)
                 if let proposal = reply.proposal {
                     let number = (current.revisions.last?.number ?? 0) + 1
                     current.revisions.append(.init(number: number, request: instruction, reply: reply.reply,

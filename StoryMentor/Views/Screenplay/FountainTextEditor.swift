@@ -6,17 +6,15 @@ enum ScreenplayEditorPalette {
     // still follows the system appearance.
     static let workspace = Color(nsColor: .underPageBackgroundColor)
     static let chrome = Color(nsColor: .controlBackgroundColor)
-    static let statusBar = Color(nsColor: .windowBackgroundColor)
     static let background = workspace
 
     static let workspaceNSColor = NSColor.underPageBackgroundColor
 
-    // 纸色由作者在 macOS 颜色面板里选（ScreenplayPaperColor），这里是没有选过时的颜色。
-    // 固定纸色与深墨色配对，避免深色系统外观下自动翻成浅色文字。仅用于屏幕，导出始终是白纸。
+    // 屏幕上的纸色和墨色来自文库主题（ScreenplayPaperColor），这里是没有主题时的颜色。
+    // 仅用于屏幕，导出始终是白纸。
     static let pageNSColor = ScreenplayPaperColor.white.paper
     static let page = Color(nsColor: pageNSColor)
     static let primaryText = NSColor(srgbRed: 0.11, green: 0.10, blue: 0.08, alpha: 1)
-    static let emphasizedText = NSColor(srgbRed: 0.11, green: 0.10, blue: 0.08, alpha: 1)
     static let secondaryText = NSColor(srgbRed: 0.42, green: 0.38, blue: 0.33, alpha: 1)
     static let insertionPoint = NSColor.controlAccentColor
 }
@@ -80,6 +78,21 @@ final class FountainEditorController {
 
     @ObservationIgnored
     fileprivate weak var coordinator: FountainTextEditor.Coordinator?
+    /// Every paper bound to this controller. While SwiftUI replaces a paper the
+    /// old one can update after the new one is made, take the controller back
+    /// and then be dismantled; the controller then goes to the one still mounted.
+    @ObservationIgnored
+    fileprivate let mounted = NSHashTable<FountainTextEditor.Coordinator>.weakObjects()
+    /// 分屏时另一栏的编辑器。两栏编辑同一集正文：一栏发布的文字立刻交给另一栏，
+    /// 不等 SwiftUI 下一次更新，免得另一栏拿旧文字盖掉刚写的字。
+    @ObservationIgnored
+    weak var sibling: FountainEditorController?
+
+    /// 这个文本视图是不是这个编辑器的。
+    func owns(_ view: AnyObject?) -> Bool {
+        guard let view, let textView = coordinator?.textView else { return false }
+        return view === textView
+    }
 
     fileprivate func setInputHint(_ hint: String) {
         if inputHint != hint { inputHint = hint }
@@ -134,12 +147,18 @@ final class FountainEditorController {
     /// Forces the AppKit-owned live buffer into SwiftUI before navigation,
     /// AI actions, import, or view dismissal.
     func flushEditing() -> String? {
-        coordinator?.flushPendingChanges()
+        // 另一栏还没发布的字先交过来，这里返回的才是整集当前的文字。
+        _ = sibling?.coordinator?.flushPendingChanges()
+        return coordinator?.flushPendingChanges()
     }
 
     func insertElement(_ styleID: String) {
         coordinator?.insertElement(styleID)
     }
+
+    /// The text the paper shows now. Just after another episode opens it can
+    /// still be the old one for a moment.
+    var shownText: String? { coordinator?.textView?.string }
 
     var pageSlices: [ScreenplayPageSlice] {
         (coordinator?.textView as? ScreenplayPaperTextView)?.pageSlices ?? []
@@ -155,6 +174,32 @@ final class FountainEditorController {
     }
     func replaceRange(_ range: NSRange, with replacement: String) {
         coordinator?.replaceRange(range, with: replacement)
+    }
+
+    /// 几处替换合成一次编辑、一次撤销。范围不能重叠。
+    func replace(_ edits: [ScreenplayTextReplacement], actionName: String) -> Bool {
+        coordinator?.replace(edits, actionName: actionName) ?? false
+    }
+
+    /// 行间检查的红线和黄线：只是纸面上的显示（rendering attributes），不进正文，
+    /// 新打的字也不会带上。`red` 为 true 是红线。
+    func markIssues(_ marks: [(range: NSRange, red: Bool)]) {
+        coordinator?.markIssues(marks)
+    }
+
+    /// 在 `location` 所在段落之后插入一段 `element` 元素的文字，一次撤销。
+    @discardableResult
+    func insertParagraph(_ contents: String, element: FountainElementType, afterParagraphAt location: Int,
+                         actionName: String) -> Bool {
+        coordinator?.insertParagraph(contents, element: element, afterParagraphAt: location, actionName: actionName) ?? false
+    }
+
+    /// 在 `location` 所在段落之后按顺序插入几段，各带自己的元素，一次撤销。
+    /// 那一段是空行时，新段落从这一行开始写，不留下空行。
+    @discardableResult
+    func insertParagraphs(_ lines: [(text: String, element: FountainElementType)], afterParagraphAt location: Int,
+                          actionName: String) -> Bool {
+        coordinator?.insertParagraphs(lines, afterParagraphAt: location, actionName: actionName) ?? false
     }
 
     func applySelectionRevision(_ snapshot: ScreenplaySelectionSnapshot, proposal: String, documentID: UUID) throws {
@@ -232,15 +277,6 @@ final class FountainEditorController {
         view.showGuessPanel(nil)
         view.checkSpelling(nil)
     }
-    func lookupSelection() {
-        guard let view = coordinator?.textView else { return }
-        view.window?.makeFirstResponder(view)
-        let range = view.selectedRange().length > 0 ? view.selectedRange() : view.selectionRange(forProposedRange: view.selectedRange(), granularity: .selectByWord)
-        let word = (view.string as NSString).substring(with: range)
-        guard !word.isEmpty, let escaped = word.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-              let url = URL(string: "dict://" + escaped) else { return }
-        NSWorkspace.shared.open(url)
-    }
 }
 
 /// Marks a proposal buffer: the fixed formal text on either side of the
@@ -281,7 +317,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
     /// Height of controls floating over the bottom of the page. The scroll
     /// view keeps the caret and the trial window above them.
     var bottomOverlayInset: CGFloat = 0
-    /// The paper colour on screen; export ignores it.
+    /// The theme's paper and ink on screen; export ignores both.
     var paperColor = ScreenplayPaperColor.white
     /// 打字机：启用后打字时光标所在行保持在可见区域约三分之一处；标记随光标移动。
     var typewriterEnabled = false
@@ -326,6 +362,15 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
+        makeEditorView(coordinator: context.coordinator)
+    }
+
+    /// Shared construction path for SwiftUI and lifecycle regression tests.
+    func makeEditorView(coordinator: Coordinator) -> NSScrollView {
+        // Creation also runs inside SwiftUI's graph update, including when a
+        // new trial buffer replaces the previous editor.
+        coordinator.isInsideRepresentableUpdate = true
+        defer { coordinator.isInsideRepresentableUpdate = false }
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -336,7 +381,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomOverlayInset, right: 0)
 
         let textView = ScreenplayPaperTextView.makeTextKit2(frame: .zero)
-        textView.delegate = context.coordinator
+        textView.delegate = coordinator
         textView.isRichText = true
         textView.isEditable = isEditable
         textView.isSelectable = true
@@ -364,8 +409,8 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         // The content manager owns viewport layout. Custom page regions and
         // application completion remain native TextKit 2 clients.
         textView.paperColor = paperColor
-        textView.textColor = ScreenplayEditorPalette.primaryText
-        textView.insertionPointColor = ScreenplayEditorPalette.insertionPoint
+        textView.textColor = paperColor.ink ?? ScreenplayEditorPalette.primaryText
+        textView.insertionPointColor = paperColor.caret
         textView.selectedTextAttributes = [
             .backgroundColor: NSColor.selectedTextBackgroundColor,
             .foregroundColor: NSColor.selectedTextColor
@@ -377,26 +422,36 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         textView.string = text
         scrollView.documentView = textView
 
-        context.coordinator.textView = textView
-        context.coordinator.lastRepresentedText = text
-        controller.coordinator = context.coordinator
-        context.coordinator.attach(to: textView)
-        context.coordinator.configureStudio()
-        context.coordinator.adoptKnownCharacterNames()
-        if context.coordinator.paragraphCache.needsOffMainFullParse(text: text, edit: nil) {
-            context.coordinator.scheduleFullParseOffMain(text)
+        coordinator.textView = textView
+        coordinator.lastRepresentedText = text
+        controller.coordinator = coordinator
+        controller.mounted.add(coordinator)
+        coordinator.attach(to: textView)
+        coordinator.configureStudio()
+        coordinator.adoptKnownCharacterNames()
+        if coordinator.paragraphCache.needsOffMainFullParse(text: text, edit: nil) {
+            coordinator.scheduleFullParseOffMain(text)
         } else {
-            context.coordinator.paragraphCache.replaceAll(text)
-            context.coordinator.applyStyles()
+            coordinator.paragraphCache.replaceAll(text)
+            coordinator.applyStyles()
         }
-        context.coordinator.focus(scene: focusSceneIndex)
-        context.coordinator.updateCurrentElement()
-        context.coordinator.updateProposalMarks()
+        coordinator.focus(scene: focusSceneIndex)
+        coordinator.updateCurrentElement()
+        coordinator.updateProposalMarks()
         return scrollView
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.isDismantled = true
+        coordinator.stopObservingSiblingFocus()
         coordinator.dismissPicker()
+        // During an animated replacement, the new editor can attach before
+        // SwiftUI dismantles the old one.
+        let controller = coordinator.parent.controller
+        controller.mounted.remove(coordinator)
+        if controller.coordinator === coordinator {
+            controller.coordinator = controller.mounted.allObjects.first { !$0.isDismantled }
+        }
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -414,7 +469,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             paper.typewriterMarkStyle = typewriterStyle
         }
         if textView.isEditable != isEditable {
-            textView.isEditable = isEditable
+            context.coordinator.scheduleEditabilityChange()
         }
         if abs(scrollView.contentInsets.bottom - bottomOverlayInset) > 0.5 {
             scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomOverlayInset, right: 0)
@@ -423,11 +478,18 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             paper.showsDocumentInvisibles = showsInvisibleCharacters
             paper.needsDisplay = true
         }
-        if let paper = textView as? ScreenplayPaperTextView, paper.paperColor != paperColor {
-            paper.paperColor = paperColor
-        }
-
         var needsStyleRefresh = context.coordinator.configureStudio()
+        if let paper = textView as? ScreenplayPaperTextView, paper.paperColor != paperColor {
+            let paperChanged = paper.paperColor != paperColor
+            paper.paperColor = paperColor
+            paper.insertionPointColor = paperColor.caret
+            if paperChanged {
+                // The ink and element palette live in the cached element attributes.
+                paper.textColor = paperColor.ink ?? ScreenplayEditorPalette.primaryText
+                context.coordinator.invalidateAttributeCache()
+                needsStyleRefresh = true
+            }
+        }
         let receivedExternalText = text != context.coordinator.lastRepresentedText
         if receivedExternalText {
             if textView.string == text {
@@ -435,6 +497,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             } else {
                 let restyleNow = context.coordinator.replaceExternalText(text)
                 if restyleNow { needsStyleRefresh = true }
+                // 分屏的另一栏改过正文，这一栏的撤销记录对不上了。
+                if controller.sibling?.coordinator != nil {
+                    context.coordinator.screenplayUndoManager.removeAllActions()
+                }
             }
         }
         let assignmentsChanged = context.coordinator.lastAssignments
@@ -482,6 +548,9 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         private var needsRestyleAfterComposition = false
         var suppressNextAssignmentRestyle = false
         var isInsideRepresentableUpdate = false
+        fileprivate var isDismantled = false
+        private var isEditabilityChangeScheduled = false
+        private var cursorPublicationGeneration = 0
         var isTidyingPaste = false
         var lastFocusedScene = -1
         var lastZoomScale = 1.0
@@ -491,6 +560,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         var lastRepresentedText = ""
         var pendingEditedRange: NSRange?
         var pendingTextEdit: FountainTextEdit?
+        /// A visible visual row before an edit. Same-row typing must not recenter it.
+        private var pendingTypewriterLineStart: Int?
+        /// The original range replaced by an IME session, before its temporary spelling.
+        private var compositionEdit: FountainTextEdit?
         var paragraphCache = FountainParagraphIndex()
         var fullParsePending = false
         var fullParseGeneration = 0
@@ -564,6 +637,8 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         func replaceExternalText(_ value: String) -> Bool {
             guard let textView, let storage = textView.textStorage else { return true }
             cancelDeferredWork()
+            compositionEdit = nil
+            pendingTypewriterLineStart = nil
             dismissPicker()
             smartTypeSources = nil
             let selection = textView.selectedRange()
@@ -619,8 +694,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             // The typewriter moves the typing spot only for the author's typing,
             // and after this edit has been restyled. Undo, redo and programmatic
             // edits leave the view where it is.
-            let typed = !isProgrammaticEdit && !screenplayUndoManager.isUndoing && !screenplayUndoManager.isRedoing
-            defer { if typed { keepTypingSpotForTypewriter() } }
+            let typed = !isProgrammaticEdit && !isPerformingKeyCommand && !screenplayUndoManager.isUndoing && !screenplayUndoManager.isRedoing
+            let previousTypingLineStart = pendingTypewriterLineStart
+            pendingTypewriterLineStart = nil
+            defer { if typed { keepTypingSpotForTypewriter(previousLineStart: previousTypingLineStart) } }
             let oldText = observedText
             let currentText = textView.string
             if oldText != currentText, !textView.hasMarkedText() {
@@ -630,7 +707,28 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             }
             (textView as? ScreenplayPaperTextView)?.invalidateContentCache()
             if parent.proposalFrame != nil { updateProposalMarks() }
-            let edit = pendingTextEdit
+            let edit: FountainTextEdit?
+            if let compositionEdit {
+                // The parser still indexes the committed document. An IME's final
+                // replacement range refers to its temporary pinyin instead.
+                let old = oldText as NSString
+                let current = currentText as NSString
+                let newLength = current.length - old.length + compositionEdit.oldLength
+                let oldRange = NSRange(location: compositionEdit.location, length: compositionEdit.oldLength)
+                let newRange = NSRange(location: compositionEdit.location, length: max(0, newLength))
+                // A cancelled composition can be followed by an edit elsewhere.
+                // Use the incremental range only if the rest of the text still matches.
+                if newLength >= 0, NSMaxRange(oldRange) <= old.length, NSMaxRange(newRange) <= current.length,
+                   old.replacingCharacters(in: oldRange, with: current.substring(with: newRange)) == currentText {
+                    edit = FountainTextEdit(location: compositionEdit.location,
+                                            oldLength: compositionEdit.oldLength, newLength: newLength)
+                } else {
+                    edit = nil
+                }
+                self.compositionEdit = nil
+            } else {
+                edit = pendingTextEdit
+            }
             pendingTextEdit = nil
             let namesChanged = adoptKnownCharacterNames()
             let keystroke = edit.map(FountainParagraphIndex.isKeystroke) ?? false
@@ -714,6 +812,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 return false
             }
             if !isTidyingPaste, !isProgrammaticEdit,
+               parent.studioSession?.project.currentEpisode?.sourceFormat.preservesLiteralText != true,
                let replacementString,
                replacementString.contains(where: { $0.isNewline }),
                let tidied = ScriptFormatEngine.tidyPastedScreenplay(
@@ -728,6 +827,19 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                     self.isTidyingPaste = false
                 }
                 return false
+            }
+            pendingTypewriterLineStart = nil
+            if parent.typewriterEnabled, !isProgrammaticEdit,
+               let replacementString, !replacementString.contains(where: { $0.isNewline }),
+               !beforeNSString.substring(with: safeRange).contains(where: { $0.isNewline }),
+               let line = ScreenplayTextLayoutGeometry.line(atUTF16: textView.selectedRange().location, in: textView),
+               safeRange.location >= line.range.location,
+               NSMaxRange(safeRange) <= NSMaxRange(line.range) {
+                let row = line.rect.offsetBy(dx: textView.textContainerOrigin.x, dy: textView.textContainerOrigin.y)
+                let visible = textView.visibleRect
+                if row.minY >= visible.minY, row.maxY <= visible.maxY {
+                    pendingTypewriterLineStart = line.range.location
+                }
             }
             let replacementLength = ((replacementString ?? "") as NSString).length
             pendingEditedRange = NSRange(
@@ -889,8 +1001,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             case .nextElement:
                 let next = style(withID: current.nextStyleID)?.id ?? builtInStyleID(for: .action)
                 newParagraph(next, after: paragraph, in: textView)
+                keepTypingSpotForTypewriter(previousLineStart: nil)
             case .split:
                 split(paragraph, keeping: current, in: textView)
+                keepTypingSpotForTypewriter(previousLineStart: nil)
             }
             return true
         }
@@ -1102,6 +1216,157 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             textView.window?.makeFirstResponder(textView)
         }
 
+        /// A paragraph with words, after the one at `location`, in one undo
+        /// step: the same path as 插入剧本元素, with the text already in it.
+        func insertParagraph(_ contents: String, element: FountainElementType, afterParagraphAt location: Int,
+                             actionName: String) -> Bool {
+            let line = contents.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, let textView, let storage = textView.textStorage,
+                  let targetStyle = style(withID: builtInStyleID(for: element)), textView.isEditable, !textView.hasMarkedText() else { return false }
+            let paragraphs = paragraphSnapshots()
+            guard let paragraph = paragraphs.first(where: { NSLocationInRange(location, $0.utf16Range) })
+                    ?? paragraphs.last(where: { location >= $0.utf16Range.location }) else { return false }
+            cancelDeferredWork()
+            textView.breakUndoCoalescing()
+            let before = commandSnapshot(in: textView)
+            let end = NSMaxRange(paragraph.utf16Range)
+            let endsLine = end > paragraph.utf16Range.location
+                && (storage.string as NSString).character(at: end - 1) == 0x0A
+            let inserted = endsLine ? line + "\n" : "\n" + line
+            let insertionRange = NSRange(location: end, length: 0)
+            let targetIndex = paragraph.index + 1
+            let undoManager = screenplayUndoManager
+            undoManager.disableUndoRegistration()
+            guard textView.shouldChangeText(in: insertionRange, replacementString: inserted) else {
+                undoManager.enableUndoRegistration()
+                return false
+            }
+            var assignments = before.assignments
+            for index in assignments.indices where assignments[index].paragraphIndex >= targetIndex {
+                assignments[index].paragraphIndex += 1
+            }
+            assignments.append(ScreenplayParagraphElementAssignment(
+                paragraphIndex: targetIndex, elementStyleID: targetStyle.id, textFingerprint: line))
+            assignments.sort { $0.paragraphIndex < $1.paragraphIndex }
+            parent.paragraphAssignments = assignments
+            lastAssignments = assignments
+            ScreenplayTextLayoutGeometry.performEditingTransaction(in: textView) {
+                storage.replaceCharacters(in: insertionRange, with: inserted)
+            }
+            invalidateParagraphCache()
+            let lineStart = endsLine ? end : end + 1
+            textView.setSelectedRange(NSRange(location: lineStart + (line as NSString).length, length: 0))
+            applyStyles()
+            textView.didChangeText()
+            publishTextIfNeeded()
+            updateCurrentElement()
+            undoManager.enableUndoRegistration()
+            undoManager.registerUndo(withTarget: self) { coordinator in
+                coordinator.restoreCommandSnapshot(before)
+            }
+            undoManager.setActionName(actionName)
+            return true
+        }
+
+        /// Several paragraphs after the one at `location`, each with its
+        /// element, in one undo step. An empty paragraph there is written
+        /// into rather than left blank above them.
+        func insertParagraphs(_ lines: [(text: String, element: FountainElementType)], afterParagraphAt location: Int,
+                              actionName: String) -> Bool {
+            let entries = lines.map { (text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines), element: $0.element) }
+                .filter { !$0.text.isEmpty }
+            guard !entries.isEmpty, let textView, let storage = textView.textStorage, textView.isEditable,
+                  !textView.hasMarkedText() else { return false }
+            var styles: [String] = []
+            for entry in entries {
+                guard let style = style(withID: builtInStyleID(for: entry.element)) else { return false }
+                styles.append(style.id)
+            }
+            let paragraphs = paragraphSnapshots()
+            guard let paragraph = paragraphs.first(where: { NSLocationInRange(location, $0.utf16Range) })
+                    ?? paragraphs.last(where: { location >= $0.utf16Range.location }) else { return false }
+            cancelDeferredWork()
+            textView.breakUndoCoalescing()
+            let before = commandSnapshot(in: textView)
+            let joined = entries.map(\.text).joined(separator: "\n")
+            let blank = paragraph.trimmedText.isEmpty
+            let insertionRange: NSRange
+            let inserted: String
+            let firstIndex: Int
+            let caretEnd: Int
+            if blank {
+                // Write into the empty line: its line break, if any, ends the last new paragraph.
+                insertionRange = NSRange(location: paragraph.utf16Range.location,
+                                         length: paragraph.utf16Range.length - trailingLineBreakLength(in: paragraph.rawText))
+                inserted = joined
+                firstIndex = paragraph.index
+                caretEnd = insertionRange.location + (joined as NSString).length
+            } else {
+                let end = NSMaxRange(paragraph.utf16Range)
+                let endsLine = end > paragraph.utf16Range.location
+                    && (storage.string as NSString).character(at: end - 1) == 0x0A
+                insertionRange = NSRange(location: end, length: 0)
+                inserted = endsLine ? joined + "\n" : "\n" + joined
+                firstIndex = paragraph.index + 1
+                caretEnd = (endsLine ? end : end + 1) + (joined as NSString).length
+            }
+            let undoManager = screenplayUndoManager
+            undoManager.disableUndoRegistration()
+            guard textView.shouldChangeText(in: insertionRange, replacementString: inserted) else {
+                undoManager.enableUndoRegistration()
+                return false
+            }
+            var assignments = before.assignments
+            if blank { assignments.removeAll { $0.paragraphIndex == paragraph.index } }
+            let shift = blank ? entries.count - 1 : entries.count
+            for index in assignments.indices where assignments[index].paragraphIndex >= (blank ? paragraph.index + 1 : firstIndex) {
+                assignments[index].paragraphIndex += shift
+            }
+            for (offset, entry) in entries.enumerated() {
+                assignments.append(ScreenplayParagraphElementAssignment(
+                    paragraphIndex: firstIndex + offset, elementStyleID: styles[offset], textFingerprint: entry.text))
+            }
+            assignments.sort { $0.paragraphIndex < $1.paragraphIndex }
+            parent.paragraphAssignments = assignments
+            lastAssignments = assignments
+            ScreenplayTextLayoutGeometry.performEditingTransaction(in: textView) {
+                storage.replaceCharacters(in: insertionRange, with: inserted)
+            }
+            invalidateParagraphCache()
+            textView.setSelectedRange(NSRange(location: caretEnd, length: 0))
+            applyStyles()
+            textView.didChangeText()
+            publishTextIfNeeded()
+            updateCurrentElement()
+            undoManager.enableUndoRegistration()
+            undoManager.registerUndo(withTarget: self) { coordinator in
+                coordinator.restoreCommandSnapshot(before)
+            }
+            undoManager.setActionName(actionName)
+            textView.scrollRangeToVisible(NSRange(location: caretEnd, length: 0))
+            return true
+        }
+
+        /// Red and yellow lines from the line checks, drawn over the text
+        /// and never stored in it.
+        func markIssues(_ marks: [(range: NSRange, red: Bool)]) {
+            guard let textView, let layout = textView.textLayoutManager,
+                  let content = layout.textContentManager else { return }
+            let document = layout.documentRange
+            layout.removeRenderingAttribute(.underlineStyle, for: document)
+            layout.removeRenderingAttribute(.underlineColor, for: document)
+            let length = (textView.string as NSString).length
+            let style = NSUnderlineStyle.thick.rawValue | NSUnderlineStyle.patternDot.rawValue
+            for mark in marks where mark.range.length > 0 && NSMaxRange(mark.range) <= length {
+                guard let start = content.location(document.location, offsetBy: mark.range.location),
+                      let end = content.location(start, offsetBy: mark.range.length),
+                      let range = NSTextRange(location: start, end: end) else { continue }
+                layout.addRenderingAttribute(.underlineStyle, value: style, for: range)
+                layout.addRenderingAttribute(.underlineColor,
+                                             value: mark.red ? NSColor.systemRed : NSColor.systemOrange, for: range)
+            }
+        }
+
         @discardableResult
         func replaceRange(_ range: NSRange, with replacement: String, recordsUndo: Bool = true) -> Bool {
             guard let textView, let storage = textView.textStorage, textView.isEditable,
@@ -1135,6 +1400,60 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 screenplayUndoManager.registerUndo(withTarget: self) { $0.restoreCommandSnapshot(before) }
                 screenplayUndoManager.setActionName("编辑剧本")
             }
+            return true
+        }
+
+        /// 几处替换在同一个编辑事务里完成：每一处只换自己那几个字，新字沿用它所在段落的
+        /// 元素样式；编辑器把这次看作一处从第一处起到最后一处止的改动，只登记一次撤销。
+        func replace(_ edits: [ScreenplayTextReplacement], actionName: String) -> Bool {
+            guard let textView, let storage = textView.textStorage, textView.isEditable,
+                  textView.textLayoutManager != nil else { return false }
+            guard !edits.isEmpty else { return true }
+            let ordered = edits.sorted { $0.range.location < $1.range.location }
+            let length = storage.length
+            for (index, edit) in ordered.enumerated() {
+                guard edit.range.location >= 0, NSMaxRange(edit.range) <= length else { return false }
+                if index > 0, edit.range.location < NSMaxRange(ordered[index - 1].range) { return false }
+            }
+            if ordered.count == 1, let only = ordered.first {
+                guard replaceRange(only.range, with: only.replacement) else { return false }
+                screenplayUndoManager.setActionName(actionName)
+                return true
+            }
+            let first = ordered[0].range.location
+            let last = NSMaxRange(ordered[ordered.count - 1].range)
+            let span = NSRange(location: first, length: last - first)
+            let original = storage.string as NSString
+            let spanText = NSMutableString(string: original.substring(with: span))
+            for edit in ordered.reversed() {
+                spanText.replaceCharacters(in: NSRange(location: edit.range.location - first, length: edit.range.length),
+                                           with: edit.replacement)
+            }
+            cancelDeferredWork()
+            textView.breakUndoCoalescing()
+            let before = commandSnapshot(in: textView)
+            isProgrammaticEdit = true
+            defer { isProgrammaticEdit = false }
+            screenplayUndoManager.disableUndoRegistration()
+            guard textView.shouldChangeText(in: span, replacementString: spanText as String) else {
+                screenplayUndoManager.enableUndoRegistration()
+                return false
+            }
+            ScreenplayTextLayoutGeometry.performEditingTransaction(in: textView) {
+                for edit in ordered.reversed() {
+                    storage.replaceCharacters(in: edit.range, with: edit.replacement)
+                }
+            }
+            invalidateParagraphCache()
+            synchronizeAssignmentsFromTextStorage()
+            textView.setSelectedRange(NSRange(location: first + spanText.length, length: 0))
+            applyStyles()
+            textView.didChangeText()
+            publishTextIfNeeded()
+            updateCurrentElement()
+            screenplayUndoManager.enableUndoRegistration()
+            screenplayUndoManager.registerUndo(withTarget: self) { $0.restoreCommandSnapshot(before) }
+            screenplayUndoManager.setActionName(actionName)
             return true
         }
 
@@ -1268,6 +1587,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
 
         /// Wires the paper's key, focus and typing hooks to this coordinator.
         func attach(to paper: ScreenplayPaperTextView) {
+            observeSiblingFocus()
             paper.elementMenuProvider = { [weak self] in self?.makeElementMenu() }
             paper.elementShortcutHandler = { [weak self] event in self?.handleElementShortcut(event) ?? false }
             paper.productionMenuProvider = { nil }
@@ -1282,11 +1602,20 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             // Pinyin being composed: the input method's candidates own the
             // keys and the space under the caret.
             paper.markedTextDidChange = { [weak self, weak paper] in
-                if paper?.hasMarkedText() == true { self?.dismissPicker() }
+                guard let self, let paper, paper.hasMarkedText() else { return }
+                if self.compositionEdit == nil {
+                    let marked = paper.markedRange()
+                    self.compositionEdit = FountainTextEdit(
+                        location: marked.location,
+                        oldLength: max(0, self.observedText.utf16.count - paper.string.utf16.count + marked.length),
+                        newLength: marked.length
+                    )
+                }
+                self.dismissPicker()
             }
             paper.focusDidLeave = { [weak self] in
                 self?.dismissPicker()
-                self?.parent.controller.setHeldModifierHint(nil)
+                self?.publishViewState { $0.parent.controller.setHeldModifierHint(nil) }
             }
             if let clip = paper.enclosingScrollView?.contentView {
                 clip.postsBoundsChangedNotifications = true
@@ -1591,10 +1920,14 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             case [.command, .control]: ScreenplayKeyFlow.heldModifierHint(parent.elementStyles, control: true)
             default: nil
             }
-            parent.controller.setHeldModifierHint(hint)
+            publishViewState { $0.parent.controller.setHeldModifierHint(hint) }
         }
 
         private func publishHint() {
+            publishViewState { $0.publishCurrentHint() }
+        }
+
+        private func publishCurrentHint() {
             guard let textView, let style = lastPublishedStyle else { return }
             let selection = textView.selectedRange()
             var hint = "就绪"
@@ -1733,7 +2066,9 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             lastFocusedScene = index
             let target = FountainParser.characterRange(
                 forSceneAt: index,
-                in: textView.string
+                in: textView.string,
+                overrides: ScreenplayScenes.headingOverrides(assignments: parent.paragraphAssignments,
+                                                             styles: parent.elementStyles)
             ) ?? NSRange(
                 location: 0,
                 length: min(textView.string.isEmpty ? 0 : 1, 1)
@@ -1985,13 +2320,18 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             }
         }
 
-        /// 打字机：打字时把光标所在行移到可见区域约三分之一处，文字随打字向上走。
-        /// 光标移动、点击和滚动都不调整，与 Final Draft 一致。
-        private func keepTypingSpotForTypewriter() {
+        /// Follow a new typing row, while leaving edits within an already visible row still.
+        /// Clicking or scrolling to a row must not make the first delete snap it to the target.
+        private func keepTypingSpotForTypewriter(previousLineStart: Int?) {
             guard parent.typewriterEnabled, let textView, let scroll = textView.enclosingScrollView,
-                  !textView.hasMarkedText(),
-                  let caret = ScreenplayTextLayoutGeometry.caretRect(atUTF16: textView.selectedRange().location, in: textView)
-            else { return }
+                  !textView.hasMarkedText() else { return }
+            let offset = textView.selectedRange().location
+            if let previousLineStart,
+               let line = ScreenplayTextLayoutGeometry.line(atUTF16: offset, in: textView),
+               line.range.location == previousLineStart {
+                return
+            }
+            guard let caret = ScreenplayTextLayoutGeometry.caretRect(atUTF16: offset, in: textView) else { return }
             let clip = scroll.contentView
             let origin = textView.textContainerOrigin
             let target = ScreenplayTypewriter.scrollOriginY(caretMidY: caret.midY + origin.y, visibleHeight: clip.bounds.height)
@@ -2125,10 +2465,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                         )
                     }
 
-                    storage.setAttributes(
-                        attributes(for: resolvedStyle),
-                        range: paragraph.utf16Range
-                    )
+                    var paragraphAttributes = attributes(for: resolvedStyle)
                     // Fountain blank lines delimit elements. Their spacing is
                     // already represented by the element styles, so do not add a
                     // second full-height paragraph for each source delimiter.
@@ -2136,11 +2473,11 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                         let separator = NSMutableParagraphStyle()
                         separator.minimumLineHeight = 0.01
                         separator.maximumLineHeight = 0.01
-                        storage.addAttributes([.paragraphStyle: separator,
-                            .font: NSFont.systemFont(ofSize: 0.01),
-                            .screenplayStartsNewPage: false], range: paragraph.utf16Range)
+                        paragraphAttributes[.paragraphStyle] = separator
+                        paragraphAttributes[.font] = NSFont.systemFont(ofSize: 0.01)
+                        paragraphAttributes[.screenplayStartsNewPage] = false
                         if resolvedStyle.baseType == .pageBreak {
-                            storage.addAttribute(.screenplayHiddenMarkup, value: true, range: paragraph.utf16Range)
+                            paragraphAttributes[.screenplayHiddenMarkup] = true
                         }
                     } else if let layout = (attributes(for: resolvedStyle)[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
                         // A manually wrapped action/dialogue remains one element.
@@ -2163,20 +2500,21 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                         if paragraph.index + 1 < paragraphs.count, continues(paragraph, paragraphs[paragraph.index + 1]) {
                             layout.paragraphSpacing = 0
                         }
-                        storage.addAttribute(.paragraphStyle, value: layout, range: paragraph.utf16Range)
+                        paragraphAttributes[.paragraphStyle] = layout
                     }
-                    if let explicitStyleID,
-                       style(withID: explicitStyleID) != nil {
-                        storage.addAttribute(
-                            .screenplayExplicitElementStyleID,
-                            value: explicitStyleID,
-                            range: paragraph.utf16Range
-                        )
-                    } else {
-                        storage.removeAttribute(
-                            .screenplayExplicitElementStyleID,
-                            range: paragraph.utf16Range
-                        )
+                    if let explicitStyleID, style(withID: explicitStyleID) != nil {
+                        paragraphAttributes[.screenplayExplicitElementStyleID] = explicitStyleID
+                    }
+                    // Avoid invalidating unchanged preceding rows on every key.
+                    // Build the final paragraph attributes before touching TextKit.
+                    var changedRuns: [NSRange] = []
+                    storage.enumerateAttributes(in: paragraph.utf16Range) { existing, range, _ in
+                        if !(existing as NSDictionary).isEqual(to: paragraphAttributes) {
+                            changedRuns.append(range)
+                        }
+                    }
+                    for range in changedRuns {
+                        storage.setAttributes(paragraphAttributes, range: range)
                     }
                 }
 
@@ -2195,6 +2533,8 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 // Source control prefixes are never printable, even when the
                 // author explicitly changes an element or uses revision colours.
                 for paragraph in paragraphs {
+                    if let requestedRange,
+                       NSIntersectionRange(paragraph.utf16Range, requestedRange).length == 0 { continue }
                     let length = paragraph.rawText.hasPrefix(">>") ? 2
                         : ["!", "@", ">"].contains(where: paragraph.rawText.hasPrefix) ? 1 : 0
                     guard length > 0, paragraph.utf16Range.length >= length else { continue }
@@ -2264,13 +2604,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 paragraphIndex: paragraphIndex,
                 selectedRange: selection
             )
-            parent.controller.updateCursor(
-                elementID: style.id,
-                elementName: context.elementName,
-                nextElementID: context.nextElementID,
-                nextElementName: context.nextElementName,
-                paragraphIndex: paragraphIndex
-            )
             publishCursorContext(context)
             updateTypingAttributes(style)
             lastPublishedStyle = style
@@ -2296,14 +2629,50 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         }
 
         private func publishCursorContext(_ context: FountainCursorContext) {
-            guard lastPublishedCursorContext != context else { return }
             lastPublishedCursorContext = context
-            let publish: @MainActor @Sendable () -> Void = { [weak self] in
-                guard let self, self.parent.cursorContext != context else { return }
-                self.parent.cursorContext = context
+            cursorPublicationGeneration += 1
+            let generation = cursorPublicationGeneration
+            publishViewState { coordinator in
+                // A newer caret event supersedes callbacks queued by creation
+                // or update, even if the author moves away and back again.
+                guard coordinator.cursorPublicationGeneration == generation else { return }
+                coordinator.parent.controller.updateCursor(
+                    elementID: context.elementID,
+                    elementName: context.elementName,
+                    nextElementID: context.nextElementID,
+                    nextElementName: context.nextElementName,
+                    paragraphIndex: context.paragraphIndex
+                )
+                if coordinator.parent.cursorContext != context {
+                    coordinator.parent.cursorContext = context
+                }
             }
-            // Selection changes publish immediately. updateNSView still defers
-            // one turn so SwiftUI does not see a state write inside its own pass.
+        }
+
+        /// Switching editability retires the input context, and the input
+        /// method can pump a nested run loop while it does. Inside SwiftUI's
+        /// update that run loop re-enters the view graph and hangs (keeping a
+        /// trial with 拼音 active), so the switch waits for the update to return.
+        func scheduleEditabilityChange() {
+            guard !isEditabilityChangeScheduled else { return }
+            isEditabilityChangeScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isEditabilityChangeScheduled = false
+                guard !self.isDismantled, let textView = self.textView,
+                      textView.isEditable != self.parent.isEditable else { return }
+                textView.isEditable = self.parent.isEditable
+            }
+        }
+
+        /// SwiftUI owns the binding and observable toolbar state. AppKit can
+        /// publish user events immediately, but must leave make/update first.
+        private func publishViewState(_ action: @escaping @MainActor @Sendable (Coordinator) -> Void) {
+            let publish: @MainActor @Sendable () -> Void = { [weak self] in
+                guard let self, !self.isDismantled,
+                      self.parent.controller.coordinator === self else { return }
+                action(self)
+            }
             if isInsideRepresentableUpdate {
                 DispatchQueue.main.async(execute: publish)
             } else {
@@ -2330,20 +2699,16 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             _ explicitStyle: ScreenplayElementStyleDefinition? = nil
         ) {
             guard let textView else { return }
+            let current = currentParagraph()
             let style = explicitStyle
-                ?? currentParagraph().map(styleForParagraph)
+                ?? current.map(styleForParagraph)
                 ?? self.style(withID: builtInStyleID(for: .action))
             if let style {
                 var typingAttributes = attributes(for: style)
-                if let storage = textView.textStorage, storage.length > 0 {
-                    let index = min(max(textView.selectedRange().location, 0), storage.length - 1)
-                    if let explicitStyleID = storage.attribute(
-                        .screenplayExplicitElementStyleID,
-                        at: index,
-                        effectiveRange: nil
-                    ) as? String {
-                        typingAttributes[.screenplayExplicitElementStyleID] = explicitStyleID
-                    }
+                if let current,
+                   let explicitStyleID = explicitStyleID(for: current),
+                   self.style(withID: explicitStyleID) != nil {
+                    typingAttributes[.screenplayExplicitElementStyleID] = explicitStyleID
                 }
                 textView.typingAttributes = typingAttributes
             }
@@ -2451,64 +2816,16 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 return cached
             }
             let scale = min(max(parent.zoomScale, 0.5), 3.0)
-            let size = CGFloat(style.fontSize) * scale
-            let face = ScreenplayElementFontFace.resolve(style, size: size)
-            let font = face.font
-
-            let paragraph = NSMutableParagraphStyle()
             let options = lastDocumentOptions ?? ScreenplayDocumentOptions()
-            let contentLeftInches = options.marginLeft / 72
-            let contentRightInches = (options.pageWidth - options.marginRight) / 72
-            var leftInches = style.leftIndentInches
-            var rightInches = style.rightBoundaryInches
-            if style.alignment == .center {
-                // 居中段落必须对称，否则短中文名看起来偏一边。
-                // 以纸心为基准重新对称化：任何存量脏数据都无法再把人物顶偏。
-                let paperCenter = (contentLeftInches + contentRightInches) / 2
-                let width = max(0.5, rightInches - leftInches)
-                leftInches = paperCenter - width / 2
-                rightInches = paperCenter + width / 2
-            }
-            let leftIndent = max(
-                0,
-                CGFloat(leftInches - contentLeftInches) * 72 * scale
+            var result = ScreenplayElementTypography.attributes(for: style, document: options, scale: scale)
+            result[.foregroundColor] = ScreenplayElementPalette.color(
+                for: style,
+                paperColor: parent.paperColor,
+                documentHex: options.textColorHex
             )
-            paragraph.alignment = style.alignment.nsTextAlignment
-            paragraph.headIndent = leftIndent
-            paragraph.firstLineHeadIndent = leftIndent
-            paragraph.tailIndent = min(
-                0,
-                CGFloat(rightInches - contentRightInches) * 72 * scale
-            )
-            paragraph.paragraphSpacingBefore = CGFloat(style.spacingBefore) * scale
-            paragraph.paragraphSpacing = CGFloat(style.spacingAfter) * scale
-            let spacing: Double = switch options.lineSpacing {
-            case "Very Tight": 0.85
-            case "Tight": 0.93
-            case "Loose": 1.15
-            default: 1
-            }
-            // 行高只用倍数。夹死成字号会裁切 Courier 里没有的中文回退字形。
-            paragraph.lineHeightMultiple = CGFloat(max(style.lineSpacing, 0.8) * spacing)
-            paragraph.minimumLineHeight = 0
-            paragraph.maximumLineHeight = 0
-
-            let foreground = NSColor(studioHex: options.textColorHex) ?? ScreenplayEditorPalette.primaryText
-
-            var result: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: foreground,
-                .paragraphStyle: paragraph,
-                .screenplayElementStyleID: style.id,
-                .screenplayStartsNewPage: style.startsNewPage || style.baseType == .pageBreak,
-                .screenplayUppercase: style.isUppercase
-            ]
-            if face.syntheticBold {
-                result[.strokeWidth] = -2.4
-            }
-            if let obliqueness = face.obliqueness {
-                result[.obliqueness] = obliqueness
-            }
+            result[.screenplayElementStyleID] = style.id
+            result[.screenplayStartsNewPage] = style.startsNewPage || style.baseType == .pageBreak
+            result[.screenplayUppercase] = style.isUppercase
             attributeCache[style.id] = result
             return result
         }
@@ -2526,8 +2843,53 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             if value != lastRepresentedText {
                 lastRepresentedText = value
                 parent.text = value
+                shareWithSibling(value)
             }
             return value
+        }
+
+        // MARK: 分屏的另一栏
+
+        private var siblingFocusObserver: (any NSObjectProtocol)?
+
+        /// 另一栏拿到焦点时，这一栏还没发布的字先交出去，再让作者在那边打字。
+        func observeSiblingFocus() {
+            guard siblingFocusObserver == nil else { return }
+            siblingFocusObserver = NotificationCenter.default.addObserver(
+                forName: ScreenplayEditorSync.scriptDidFocus, object: nil, queue: nil
+            ) { [weak self] note in
+                let focused = (note.object as AnyObject?).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
+                    guard let self, !self.isDismantled, let focused, let textView = self.textView,
+                          focused != ObjectIdentifier(textView),
+                          let other = self.parent.controller.sibling?.coordinator?.textView,
+                          focused == ObjectIdentifier(other) else { return }
+                    _ = self.flushPendingChanges()
+                }
+            }
+        }
+
+        func stopObservingSiblingFocus() {
+            if let siblingFocusObserver { NotificationCenter.default.removeObserver(siblingFocusObserver) }
+            siblingFocusObserver = nil
+        }
+
+        private func shareWithSibling(_ value: String) {
+            guard let other = parent.controller.sibling?.coordinator, other !== self, !other.isDismantled else { return }
+            other.receiveSiblingText(value)
+        }
+
+        /// 另一栏发布了新文字：换上它并重排样式。这一栏的撤销记录已对不上，清掉。
+        func receiveSiblingText(_ value: String) {
+            guard let textView, !textView.hasMarkedText() else { return }
+            if textView.string == value {
+                lastRepresentedText = value
+                observedText = value
+                return
+            }
+            if replaceExternalText(value) { applyStyles() }
+            screenplayUndoManager.removeAllActions()
+            updateCurrentElement()
         }
 
         func cancelDeferredWork() {
@@ -2696,6 +3058,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             guard value != lastRepresentedText else { return }
             lastRepresentedText = value
             parent.text = value
+            shareWithSibling(value)
         }
 
         private func scheduleAssignmentSynchronization() {
@@ -2813,7 +3176,7 @@ struct ScreenplayElementMenuButton: NSViewRepresentable {
         let button = NSButton(title: title, target: context.coordinator, action: #selector(Coordinator.open(_:)))
         button.bezelStyle = .recessed
         button.isBordered = false
-        button.font = .systemFont(ofSize: 13)
+        button.font = context.environment.interfaceTypography.nativeFont(size: 13)
         button.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
         button.imagePosition = .imageTrailing
         button.setAccessibilityLabel("当前元素")
@@ -2821,6 +3184,7 @@ struct ScreenplayElementMenuButton: NSViewRepresentable {
     }
 
     func updateNSView(_ button: NSButton, context: Context) {
+        button.font = context.environment.interfaceTypography.nativeFont(size: 13)
         button.title = title
         context.coordinator.styles = styles
         context.coordinator.currentID = currentID
@@ -2842,12 +3206,17 @@ struct ScreenplayElementMenuButton: NSViewRepresentable {
         @objc func open(_ sender: NSButton) {
             let menu = NSMenu()
             menu.autoenablesItems = false
+            let isDark = sender.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             for style in styles {
                 let mark = style.id == currentID ? " ✓" : ""
                 let item = NSMenuItem(title: style.displayName + mark, action: #selector(pick(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = style.id
                 item.isEnabled = true
+                let hex = ScreenplayElementPalette.hex(for: style, isDark: isDark)
+                if let color = NSColor(studioHex: hex) {
+                    item.image = Self.makeDotImage(color: color)
+                }
                 menu.addItem(item)
             }
             menu.addItem(.separator())
@@ -2856,6 +3225,16 @@ struct ScreenplayElementMenuButton: NSViewRepresentable {
             custom.isEnabled = true
             menu.addItem(custom)
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+        }
+
+        private static func makeDotImage(color: NSColor, size: CGFloat = 8) -> NSImage {
+            let img = NSImage(size: NSSize(width: size, height: size))
+            img.lockFocus()
+            color.setFill()
+            let path = NSBezierPath(ovalIn: NSRect(x: 0.5, y: 0.5, width: size - 1, height: size - 1))
+            path.fill()
+            img.unlockFocus()
+            return img
         }
 
         @objc func pick(_ sender: NSMenuItem) {

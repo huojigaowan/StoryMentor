@@ -11,11 +11,6 @@ nonisolated struct AuditProvenance: Codable, Sendable {
 
 @MainActor
 enum LogicAuditService {
-    static let ironRules = """
-    开局 A：顾府灵堂诈尸。毒杀导致原身真死，现代法医林慕晚穿入沈清晏尸体复活。
-    禁假死，禁冻死作为死因。法医主线，女主主动拆局，保留现代人反差。
-    若原稿不符，只列冲突及证据，不自动改正文，不将冲突原稿当作新铁律。
-    """
     static func importText(_ url: URL, characterLimit: Int = 180_000) throws -> String {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }

@@ -184,6 +184,7 @@ enum CreativeAuthorDecisionStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try store.write(String(decoding: encoder.encode(envelope), as: UTF8.self), to: path)
+        CreativeReferenceChanges.post(store: store)
     }
 
     private static func validateLedger(_ ledger: CreativeDecisionLedger) throws {

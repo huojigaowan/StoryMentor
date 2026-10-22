@@ -14,7 +14,7 @@ struct AISettingsView: View {
     @State private var modelFetchProvider: AIProvider?
 
     var body: some View {
-        // Usage is still recorded for diagnostics; it no longer has a page.
+        // Connection settings stay separate from the read-only AI 用量 page.
         connectionSettings
             .frame(minWidth: 640, idealWidth: 680, minHeight: 560, idealHeight: 760)
             .task {
@@ -45,13 +45,13 @@ struct AISettingsView: View {
                     .buttonStyle(.glass)
                 HStack {
                     Label("模型连接", systemImage: "network")
-                        .font(.headline)
+                        .interfaceFont(.headline)
                     Spacer()
                     credentialStateLabel
                 }
 
                 Text("讨论、生成与审核都跟随当前服务商。已锁元素由作者管理。")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .interfaceFont(.callout).foregroundStyle(.secondary)
             } header: {
                 Text("模型连接")
             } footer: {
@@ -71,14 +71,14 @@ struct AISettingsView: View {
                 }
                 if settings.provider == .geminiSafari {
                     Text("Gemini 网页版不再提供新的选择。当前设置继续可用；切换到其他连接后，这里不再列出它。已有请求记录仍可查看。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .interfaceFont(.caption).foregroundStyle(.secondary)
                 }
 
                 if settings.provider == .deepSeekWeb || settings.provider == .geminiSafari {
                     DeepSeekWebConnectionView(provider: settings.provider)
                 } else if settings.provider == .geminiWeb {
                     Label("使用本机保存的 Google 网页会话", systemImage: "checkmark.shield")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .interfaceFont(.caption).foregroundStyle(.secondary)
                 } else {
                     SecureField("粘贴 \(settings.provider.displayName) API Key", text: selectedDraftKey)
                         .onSubmit(saveSelectedKey)
@@ -100,23 +100,23 @@ struct AISettingsView: View {
                     modelPicker(label: "模型", provider: .deepSeek, selection: $settings.model)
                     Toggle("启用深度推理", isOn: $settings.thinkingEnabled)
                     Text("关闭后响应更快；复杂人物和结构诊断建议开启。")
-                        .font(.caption)
+                        .interfaceFont(.caption)
                         .foregroundStyle(.secondary)
                     DisclosureGroup("连接地址") {
                         TextField("https://api.deepseek.com", text: $settings.baseURLString)
                         Text("默认：https://api.deepseek.com")
-                            .font(.caption)
+                            .interfaceFont(.caption)
                             .foregroundStyle(.secondary)
                     }
                 } else if settings.provider == .deepSeekWeb || settings.provider == .geminiSafari {
                     LabeledContent("网页模式", value: DeepSeekWebBridge.shared.selectedTransport.displayName)
                         .foregroundStyle(.secondary)
                     Text("请在当前网页会话中选择模型与思考模式；应用不会为节省用量自动切换到低档模式。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .interfaceFont(.caption).foregroundStyle(.secondary)
                 } else if settings.provider == .geminiWeb {
                     modelPicker(label: "模型", provider: .geminiWeb, selection: $settings.geminiModel)
                     Text("旧 Gemini 网页连接由应用自动管理。默认 gemini-argon；实际可用模型以网页账号返回为准。登录过期后需更新本机网页会话。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .interfaceFont(.caption).foregroundStyle(.secondary)
                 }
 
                 if settings.provider != .deepSeekWeb && settings.provider != .geminiSafari {
@@ -128,12 +128,12 @@ struct AISettingsView: View {
 
                 if let models = modelLists[settings.provider] {
                     Text(models.isEmpty ? "接口未返回模型，可手动填写模型 ID。" : "已从 \(settings.provider.displayName) 获取 \(models.count) 个模型")
-                        .font(.caption)
+                        .interfaceFont(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 Text("本次请求：\(selectedConfigurationSummary)")
-                    .font(.caption)
+                    .interfaceFont(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
@@ -142,7 +142,7 @@ struct AISettingsView: View {
                 HStack {
                     if !statusMessage.isEmpty {
                         Text(statusMessage)
-                            .font(.callout)
+                            .interfaceFont(.callout)
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
@@ -201,7 +201,7 @@ struct AISettingsView: View {
         }
 
         return Label(title, systemImage: symbol)
-            .font(.caption.weight(.medium))
+            .interfaceFont(.caption.weight(.medium))
             .foregroundStyle(color)
     }
 
@@ -209,18 +209,18 @@ struct AISettingsView: View {
     private var keychainStatus: some View {
         if settings.selectedCredentialState == .loading {
             Label("正在读取已有 Key…", systemImage: "hourglass")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
         } else if settings.hasSelectedAPIKey && settings.selectedKeyFromKeychain {
             Label("已安全保存在钥匙串", systemImage: "checkmark.shield.fill")
-                .font(.caption)
+                .interfaceFont(.caption)
                 .foregroundStyle(.green)
         } else if settings.hasSelectedAPIKey && showsDebugCredential {
             Label("这次从开发配置读取，尚未写入钥匙串", systemImage: "key")
-                .font(.caption)
+                .interfaceFont(.caption)
                 .foregroundStyle(.secondary)
         } else {
             Label("尚未保存到钥匙串", systemImage: "key.slash")
-                .font(.caption)
+                .interfaceFont(.caption)
                 .foregroundStyle(.secondary)
         }
     }

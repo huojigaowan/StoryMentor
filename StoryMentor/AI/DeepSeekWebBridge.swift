@@ -336,13 +336,6 @@ final class DeepSeekWebBridge {
         throw DeepSeekWebBridgeError.responsePending(current.id)
     }
 
-    func acknowledgeSent(requestID: UUID, store: LockedBundleStore? = nil) throws {
-        guard let index = pendingRequests.firstIndex(where: { $0.id == requestID }) else { throw DeepSeekWebBridgeError.requestNotFound(requestID) }
-        pendingRequests[index].status = .submitted
-        pendingRequests[index].updatedAt = Date()
-        try persist(pendingRequests[index], store: store)
-    }
-
     @discardableResult
     func completeManualResponse(_ response: String, requestID: UUID, store: LockedBundleStore? = nil) throws -> String {
         let value = response.trimmingCharacters(in: .whitespacesAndNewlines)

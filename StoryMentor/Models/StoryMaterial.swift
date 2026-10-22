@@ -1,86 +1,116 @@
 import Foundation
 
-/// The five shelves of the 资料 page. Card types (`WorkshopArea`) and their
-/// locks stay exactly as they are; a group only decides where an entry is
-/// shown, how it is offered in 添加, and how it is labelled for the model.
+/// 资料库的三大件：主题、人物、情节，按这个顺序（先定主题，再选人物，最后
+/// 发展情节）。旧版本的细分类仍能读：它们归在「待整理」，原文、版本和
+/// 原类型都不改，作者可以把它们整理进三张表。
 nonisolated enum StoryMaterialGroup: String, Codable, CaseIterable, Identifiable, Sendable {
-    case genre, direction, characters, world, plot, episodes
+    case theme, characters, plot
+    /// Old types that the three tables replace, kept as they were.
+    case legacy
+    /// Older shelves: saved request snapshots and digest records still carry them.
+    case premise, antagonism, world, episodes, genre, direction
+
+    static let allCases: [Self] = [.theme, .characters, .plot, .legacy]
+    /// What 正文整理 may file things under.
+    static let digestGroups: [Self] = [.theme, .characters, .plot]
 
     var id: Self { self }
 
-    var title: String {
+    /// Old records retain their raw values while appearing on a current shelf.
+    var canonical: Self {
         switch self {
-        case .genre: "故事类型"
-        case .direction: "故事方向"
-        case .characters: "人物"
-        case .world: "世界与设定"
-        case .plot: "情节与大纲"
-        case .episodes: "分集梗概"
+        case .theme, .characters, .plot: self
+        default: .legacy
         }
     }
 
-    var explanation: String {
+    /// The seven shelves before the three tables, which 正文整理 suggestions
+    /// were matched by: 故事类型 and 故事方向 had become 项目概览.
+    var former: Self {
         switch self {
-        case .genre: "作品的形式与类型：游戏剧本、短剧、电影、剧集……，题材、基调与篇幅。其他资料和试一笔都以它为准。"
-        case .direction: "前提、主题、全剧梗概与结局：整部作品往哪里去。"
-        case .characters: "人物、关系、冲突与动机，以及各自说话的方式。"
-        case .world: "时代、世界规则、地点与关键物件。"
-        case .plot: "结构、因果事件、故事线、时间事实、秘密与视角。"
-        case .episodes: "每一集的梗概、分集方案与具体场景。"
+        case .genre, .direction: .premise
+        default: self
+        }
+    }
+
+    /// Whether a suggestion filed under `self` may be about an entry on the
+    /// (former) shelf `current`. Older broad shelves covered several later
+    /// ones. This only establishes eligibility: callers must also require an
+    /// unambiguous name and reject conflicting target IDs before matching.
+    func canRegroup(to current: Self) -> Bool {
+        let target = current.former
+        switch self {
+        case .direction: return [Self.premise, .theme, .plot].contains(target)
+        case .characters, .antagonism: return [Self.characters, .antagonism].contains(target)
+        case .plot: return [Self.premise, .plot].contains(target)
+        default: return former == target
+        }
+    }
+
+    var pillar: StoryPillar? {
+        switch canonical {
+        case .theme: .theme
+        case .characters: .character
+        case .plot: .plot
+        default: nil
+        }
+    }
+
+    var title: String { pillar?.title ?? "待整理" }
+
+    var explanation: String {
+        switch canonical {
+        case .theme: "创作者对事件、人生、人性的判断：一句包含冲突和结果的话。先定主题。"
+        case .characters: "一人一张表：三维度、动机、障碍、压力下的选择与弧光。围绕主题选人物。"
+        case .plot: "人物克服障碍追求动机的过程：拐点、升级冲突、十分法、高潮与结局。最后发展情节。"
+        default: "旧版本或导入原稿时读进来的资料（项目概览、冲突、故事世界、分集梗概等），原样保留，试一笔照样读。用三张表上的「按新表格整理」整理进来，整理完可以删掉。"
         }
     }
 
     var icon: String {
-        switch self {
-        case .genre: "theatermasks"
-        case .direction: "lightbulb"
+        switch canonical {
+        case .theme: "text.bubble"
         case .characters: "person.2"
-        case .world: "globe.asia.australia"
         case .plot: "point.topleft.down.to.point.bottomright.curvepath"
-        case .episodes: "list.number"
+        default: "archivebox"
         }
     }
 
-    /// Card types offered under this group in 添加, most common first.
-    var areas: [WorkshopArea] {
-        WorkshopArea.allCases.filter { $0 != .manuscript && $0.materialGroup == self }
-            .sorted { Self.order.firstIndex(of: $0) ?? .max < Self.order.firstIndex(of: $1) ?? .max }
-    }
+    /// The type a new entry on this shelf is stored as. Old shelves make none.
+    var areas: [WorkshopArea] { pillar.map { [$0.area] } ?? [] }
 
-    /// The type a blank entry in this group gets, so it can be confirmed and
-    /// locked like any other. None of these is a 全局定案 type.
-    var blankArea: WorkshopArea {
-        switch self {
-        case .genre: .genre
-        case .direction: .synopsis
-        case .characters: .characters
-        case .world: .world
-        case .plot: .events
-        case .episodes: .outline
-        }
-    }
-
-    private static let order: [WorkshopArea] = [
-        .genre,
-        .premise, .synopsis, .theme, .ending,
-        .characters, .relationships, .conflict, .expression,
-        .world, .rule, .location, .prop,
-        .events, .storyline, .structure, .timeline, .information, .viewpoint,
-        .outline, .scenes,
-    ]
+    var blankArea: WorkshopArea { pillar?.area ?? .theme }
 }
 
 extension WorkshopArea {
     nonisolated var materialGroup: StoryMaterialGroup {
         switch self {
-        case .genre: .genre
-        case .premise, .synopsis, .theme, .ending: .direction
-        case .characters, .relationships, .conflict, .expression: .characters
-        case .world, .rule, .location, .prop: .world
-        case .structure, .events, .storyline, .timeline, .information, .viewpoint: .plot
-        case .outline, .scenes, .manuscript: .episodes
+        case .theme: .theme
+        case .characters: .characters
+        case .structure: .plot
+        default: .legacy
         }
     }
+
+    /// The shelf this type was on before the three tables, for matching
+    /// 正文整理 suggestions to entries as they always were.
+    nonisolated var formerShelf: StoryMaterialGroup {
+        switch self {
+        case .genre, .premise, .synopsis: .premise
+        case .theme: .theme
+        case .characters, .relationships, .expression: .characters
+        case .conflict: .antagonism
+        case .world, .rule, .location, .prop: .world
+        case .ending, .structure, .events, .storyline, .timeline, .information, .viewpoint: .plot
+        case .outline, .sequence, .scenes, .manuscript: .episodes
+        }
+    }
+
+    /// The table this type opens as; old types have none.
+    nonisolated var pillar: StoryPillar? { StoryPillar(area: self) }
+
+    /// Preserve the specific type for its questions, guidance and AI request.
+    nonisolated var materialArea: Self { self }
 }
 
 /// One 资料 entry as it was given to the model for one request: the entry's
@@ -106,9 +136,11 @@ nonisolated struct CreativeStoryMaterial: Codable, Equatable, Identifiable, Send
     let text: String
     /// The episode a 分集 entry belongs to; nil for the whole story.
     let episode: Int?
+    /// Optional for request snapshots saved before references existed.
+    var references: [MaterialReference]?
 
     init(id: UUID, group: StoryMaterialGroup, kind: String, title: String, status: Status, text: String,
-         episode: Int? = nil) {
+         episode: Int? = nil, references: [MaterialReference] = []) {
         self.id = id
         self.group = group
         self.kind = kind
@@ -116,9 +148,17 @@ nonisolated struct CreativeStoryMaterial: Codable, Equatable, Identifiable, Send
         self.status = status
         self.text = text
         self.episode = episode
+        self.references = references.isEmpty ? nil : references
     }
 
     var isBinding: Bool { status == .current || status == .locked || status == .needsReview }
+
+    /// The 作品框架: sent first and never left out for room. It is filed
+    /// under the old 故事类型 shelf, which older records also use.
+    var isWorkFrame: Bool { group == .genre && kind == WorkFrame.title }
+
+    /// The shelf a request names: the 作品框架 is its own.
+    var groupTitle: String { isWorkFrame ? WorkFrame.title : group.title }
 }
 
 /// One episode's outline as one request carried it. Only cards the author

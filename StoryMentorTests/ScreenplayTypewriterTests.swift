@@ -16,29 +16,38 @@ struct ScreenplayTypewriterTests {
         #expect(ScreenplayTypewriterMark(rawValue: "line") == .line)
     }
 
-    @Test func typingMovesTheTypingSpotButMovingTheCaretDoesNot() async throws {
-        let page = try ScreenplayPageHarness(text: ScreenplayClickStabilityTests.screenplay(scenes: 12),
-                                             mode: .script, typewriter: true)
+    @Test(arguments: [false, true])
+    func livePageKeepsTheEditedRowOnScreen(typewriter: Bool) async throws {
+        let prefix = String(repeating: "她站在账房外，手扶廊柱。\n\n沈清晏\n（低声）\n回来了。\n\n", count: 20)
+        let page = try ScreenplayPageHarness(text: prefix + "每天我都在这里等待消息。" + "\n\n她望向门外。",
+                                             mode: .script, typewriter: typewriter)
         defer { page.close() }
         await page.waitForPage()
+        await page.settle(1)
         let paper = try #require(page.paper)
         let scroll = try #require(page.scrollView)
-        let middle = (paper.string as NSString).length / 2
-        paper.setSelectedRange(NSRange(location: middle, length: 0))
-        await page.settle(0.6)
-
-        // 只移动光标，不打字：视图不滚动。
-        let before = scroll.contentView.bounds.origin.y
-        paper.setSelectedRange(NSRange(location: middle + 4, length: 0))
-        await page.settle(0.6)
-        #expect(abs(scroll.contentView.bounds.origin.y - before) < 1)
-
-        // 打字：光标所在行落在可见区域约三分之一处。
-        paper.insertText("字", replacementRange: paper.selectedRange())
-        await page.settle(0.6)
-        let caret = try #require(ScreenplayTextLayoutGeometry.caretRect(atUTF16: paper.selectedRange().location, in: paper))
-        let visible = scroll.contentView.bounds
-        let caretInView = caret.midY + paper.textContainerOrigin.y - visible.origin.y
-        #expect(abs(caretInView - visible.height / 3) < 3)
+        let offset = prefix.utf16.count + 6
+        paper.setSelectedRange(NSRange(location: offset, length: 0))
+        paper.scrollRangeToVisible(paper.selectedRange())
+        await page.settle(0.4)
+        func screenY() throws -> CGFloat {
+            let row = try #require(ScreenplayTextLayoutGeometry.line(atUTF16: paper.selectedRange().location, in: paper))
+            return row.rect.minY + paper.textContainerOrigin.y - scroll.contentView.bounds.minY
+        }
+        let before = try screenY()
+        for word in ["测试", "文字", "提交"] {
+            paper.setMarkedText("ceshi", selectedRange: NSRange(location: 5, length: 0),
+                                replacementRange: NSRange(location: NSNotFound, length: 0))
+            await page.settle(0.1)
+            #expect(abs(try screenY() - before) < 2, "Pinyin composition moved the row")
+            paper.insertText(word, replacementRange: NSRange(location: NSNotFound, length: 0))
+            #expect(abs(try screenY() - before) < 2, "Chinese commit moved the row")
+            await page.settle(0.7)
+            #expect(abs(try screenY() - before) < 2, "SwiftUI/save moved the row")
+            paper.deleteBackward(nil)
+            await page.settle(0.3)
+            #expect(abs(try screenY() - before) < 2, "Backspace moved the row")
+        }
     }
+
 }

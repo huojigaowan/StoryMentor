@@ -63,6 +63,7 @@ nonisolated enum WorkshopStore {
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try store.write(String(decoding: encoder.encode(document), as: UTF8.self), to: path)
+        CreativeReferenceChanges.post(store: store)
     }
 }
 
@@ -178,7 +179,7 @@ final class WorkshopSession {
                 }
                 try applyImportedAnalysis(cards, sourceHash: LockedBundleStore.hash(imported.text), fileName: fileName,
                     episodeCount: imported.parts.map(\.ordinal).max() ?? 1, analysisID: analysisID)
-                analysisSummary = "已拆解为 \(cards.count) 条资料，覆盖全部 \(WorkshopArea.legacyAnalysisAreas.count) 类。可以在资料页逐条修改。"
+                analysisSummary = "已拆解为 \(cards.count) 条资料，覆盖全部 \(WorkshopArea.legacyAnalysisAreas.count) 类。可以在节拍板上逐条修改。"
                 analysisProgress = "拆解完成"
             } catch is CancellationError {
                 analysisProgress = "已停止分析，已保存的部分卡片仍保留；本批尚未完成。"
@@ -496,19 +497,6 @@ final class WorkshopSession {
         }
         return true
     }
-    func replaceDraft(_ id: UUID, text: String, sourceText: String) throws {
-        try change { document in
-            guard let index = document.cards.firstIndex(where: { $0.id == id }), document.cards[index].activeLockID == nil else {
-                throw WorkbenchError.message("这一集已锁定，请先手动解锁。")
-            }
-            document.cards[index].draft = text
-            document.cards[index].proposal = nil
-            document.cards[index].proposalFingerprint = nil
-            document.cards[index].sourceTextHash = LockedBundleStore.hash(sourceText)
-            document.cards[index].updatedAt = .now
-        }
-    }
-
     func applyProposal(_ id: UUID) throws {
         try change { document in
             guard let index = document.cards.firstIndex(where: { $0.id == id }) else { return }

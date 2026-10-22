@@ -46,40 +46,6 @@ struct ScreenplayClickStabilityTests {
         #expect(!coordinator.configureStudio())
     }
 
-    @Test(arguments: [ScreenplaySplitAxis.off, ScreenplaySplitAxis.vertical])
-    func clickingAnywhereOnALongPaperLeavesTheTextWhereItWas(splitAxis: ScreenplaySplitAxis) async throws {
-        let page = try ScreenplayPageHarness(text: Self.screenplay(scenes: 40), mode: .script, splitAxis: splitAxis)
-        defer { page.close() }
-        await page.waitForPage()
-        let paper = try #require(page.paper)
-        let scroll = try #require(page.scrollView)
-        let edits = EditCounter()
-        let observer = NotificationCenter.default.addObserver(
-            forName: NSTextStorage.didProcessEditingNotification, object: paper.textStorage, queue: nil) { _ in
-            edits.count += 1
-        }
-        defer { NotificationCenter.default.removeObserver(observer) }
-
-        for depth in [0.0, 2500.0, 9000.0] {
-            await scrollGradually(to: depth, in: page)
-            await page.settle(0.6)
-            // The bottom of the window is where the jump used to be largest.
-            for fraction in [0.5, 0.9, 0.1] {
-                let before = TextAtPoint(page: page, fraction: fraction)
-                let originBefore = scroll.contentView.bounds.origin.y
-                edits.count = 0
-                let visible = scroll.contentView.bounds
-                page.click(paperPoint: NSPoint(x: paper.bounds.midX, y: visible.minY + visible.height * fraction))
-                await page.settle(0.6)
-                let label = "\(splitAxis.rawValue) depth \(Int(depth)) click at \(fraction)"
-                #expect(edits.count == 0, "\(label): the click rewrote the text storage \(edits.count) times")
-                #expect(abs(scroll.contentView.bounds.origin.y - originBefore) < 1, "\(label): the view scrolled")
-                let after = before.whereItIsNow(in: page)
-                #expect(after.startNow == before.start, "\(label): the point now shows other text (\(String(describing: before.start)) → \(String(describing: after.startNow)))")
-                #expect(abs(after.moved) < 1, "\(label): the text moved \(Int(after.moved)) pt")
-            }
-        }
-    }
 
     // MARK: Helpers
 

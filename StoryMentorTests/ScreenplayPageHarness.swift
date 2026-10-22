@@ -14,6 +14,7 @@ final class ScreenplayPageHarness {
     let project: StoryProject
     let window: NSWindow
     private var savedDefaults: [String: Any?] = [:]
+    private let previewToken: UUID
 
     /// `withWorkshop` gives the page the card store the app gives it, so entries
     /// can be locked. `clickable` puts the page in a panel that can be the key
@@ -40,7 +41,6 @@ final class ScreenplayPageHarness {
             savedDefaults[key] = UserDefaults.standard.object(forKey: key)
             UserDefaults.standard.set(value, forKey: key)
         }
-        CreativePreviewClient.isForcedForTesting = true
         container = try ModelContainer(for: StoryProject.self, StoryEpisode.self, ScreenplayWorkspaceState.self,
                                        configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         container.mainContext.autosaveEnabled = false
@@ -53,6 +53,7 @@ final class ScreenplayPageHarness {
         container.mainContext.insert(project)
         try ProjectPersistenceStore.savePendingChanges(in: container.mainContext)
         let workshop = withWorkshop ? try WorkshopSession(projectID: project.id, store: .project(project.id)) : nil
+        previewToken = CreativePreviewClient.beginTesting()
         let root = MinimalScreenplayDocumentView(project: project, documents: [project], writingSeed: .constant(""),
             onCreateDocument: { nil }, onSelectDocument: { _ in }, onRenameDocument: { _ in },
             workshopSession: workshop)
@@ -155,8 +156,9 @@ final class ScreenplayPageHarness {
         return host.convert(NSPoint(x: point.x, y: host.isFlipped ? point.y : host.bounds.height - point.y), to: nil)
     }
 
-    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, time: TimeInterval, clicks: Int) -> NSEvent {
-        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: time,
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, time: TimeInterval, clicks: Int,
+                       modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers, timestamp: time,
             windowNumber: window.windowNumber, context: nil, eventNumber: clickNumber, clickCount: clicks,
             pressure: type == .leftMouseUp ? 0 : 1)!
     }
@@ -170,13 +172,21 @@ final class ScreenplayPageHarness {
         await settle(0.1)
     }
 
-    func click(planningPoint point: CGPoint) async {
+    func click(planningPoint point: CGPoint, modifiers: NSEvent.ModifierFlags = []) async {
         await ensureKey()
         let at = windowPoint(planning: point)
         let now = ProcessInfo.processInfo.systemUptime
         clickNumber += 1
-        window.sendEvent(mouse(.leftMouseDown, at: at, time: now, clicks: 1))
-        window.sendEvent(mouse(.leftMouseUp, at: at, time: now + 0.04, clicks: 1))
+        let down = mouse(.leftMouseDown, at: at, time: now, clicks: 1, modifiers: modifiers)
+        let up = mouse(.leftMouseUp, at: at, time: now + 0.04, clicks: 1, modifiers: modifiers)
+        // Modified clicks must pass through AppKit's local event monitors.
+        if modifiers.isEmpty {
+            window.sendEvent(down)
+            window.sendEvent(up)
+        } else {
+            NSApp.sendEvent(down)
+            NSApp.sendEvent(up)
+        }
     }
 
     /// Two clicks a moment apart, as a hand makes them, so the page updates
@@ -194,27 +204,48 @@ final class ScreenplayPageHarness {
     }
 
     /// Press at `start`, move to `end` in small steps, release.
-    func drag(fromPlanning start: CGPoint, to end: CGPoint, steps: Int = 12) async {
+    func drag(fromPlanning start: CGPoint, to end: CGPoint, steps: Int = 12,
+              modifiers: NSEvent.ModifierFlags = [], afterStep: ((CGPoint) -> Void)? = nil) async {
         await ensureKey()
         clickNumber += 1
         var time = ProcessInfo.processInfo.systemUptime
-        window.sendEvent(mouse(.leftMouseDown, at: windowPoint(planning: start), time: time, clicks: 1))
+        func send(_ type: NSEvent.EventType, point: CGPoint, time: TimeInterval) {
+            let event = mouse(type, at: windowPoint(planning: point), time: time, clicks: 1, modifiers: modifiers)
+            if modifiers.isEmpty { window.sendEvent(event) }
+            else { NSApp.sendEvent(event) }
+        }
+        send(.leftMouseDown, point: start, time: time)
         for step in 1...steps {
             let fraction = Double(step) / Double(steps)
             let point = CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)
             time += 0.016
-            window.sendEvent(mouse(.leftMouseDragged, at: windowPoint(planning: point), time: time, clicks: 1))
+            send(.leftMouseDragged, point: point, time: time)
             await settle(0.016)
+            afterStep?(point)
         }
         await settle(0.05)
-        window.sendEvent(mouse(.leftMouseUp, at: windowPoint(planning: end), time: time + 0.02, clicks: 1))
+        send(.leftMouseUp, point: end, time: time + 0.02)
+    }
+
+    func scrollBoard(by deltaY: CGFloat) {
+        func findScrollView(_ view: NSView) -> NSScrollView? {
+            if let sv = view as? NSScrollView { return sv }
+            for sub in view.subviews {
+                if let sv = findScrollView(sub) { return sv }
+            }
+            return nil
+        }
+        guard let content = window.contentView, let sv = findScrollView(content) else { return }
+        let current = sv.contentView.bounds.origin
+        sv.contentView.scroll(to: NSPoint(x: current.x, y: current.y + deltaY))
+        sv.reflectScrolledClipView(sv.contentView)
     }
 
     func close() {
         window.orderOut(nil)
         window.close()
         for (key, value) in savedDefaults { UserDefaults.standard.set(value, forKey: key) }
-        CreativePreviewClient.isForcedForTesting = false
+        CreativePreviewClient.endTesting(previewToken)
         // Planning and 整理 files are written under the project's own folder.
         if let root = try? LockedBundleStore.project(project.id).root { try? FileManager.default.removeItem(at: root) }
     }

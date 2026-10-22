@@ -10,6 +10,7 @@ struct ScreenplayElementSettingsView: View {
     let onSave: ([ScreenplayElementStyleDefinition]) -> Void
     let onCancel: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var draft: [ScreenplayElementStyleDefinition]
     @State private var selectedID: String
 
@@ -38,7 +39,10 @@ struct ScreenplayElementSettingsView: View {
         NavigationSplitView {
             List(selection: $selectedID) {
                 ForEach(draft) { style in
-                    HStack {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(ScreenplayElementPalette.swiftUIColor(for: style, isDark: colorScheme == .dark))
+                            .frame(width: 8, height: 8)
                         Text(style.displayName)
                         Spacer()
                         if style.isBuiltIn {
@@ -58,7 +62,7 @@ struct ScreenplayElementSettingsView: View {
             .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 260)
             .safeAreaInset(edge: .bottom) {
                 Text("对所有项目生效。删除后不能恢复。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }
         } detail: {
@@ -124,6 +128,41 @@ struct ScreenplayElementSettingsView: View {
                             ForEach(ScreenplayElementTextAlignment.allCases) { Text($0.displayName).tag($0) }
                         }.labelsHidden().frame(width: 130)
                     }
+                    GridRow {
+                        Text("颜色")
+                        HStack(spacing: 10) {
+                            let currentColor = ScreenplayElementPalette.swiftUIColor(for: style, isDark: colorScheme == .dark)
+                            Circle()
+                                .fill(currentColor)
+                                .frame(width: 12, height: 12)
+                                .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 1))
+
+                            if style.customColorHex != nil {
+                                Text("自定义")
+                                    .foregroundStyle(.secondary)
+                                    .font(.caption)
+                                Button("恢复默认") {
+                                    draft[index].customColorHex = nil
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.caption)
+                            } else {
+                                Text("智能语义配色")
+                                    .foregroundStyle(.secondary)
+                                    .font(.caption)
+                            }
+
+                            ColorPicker("", selection: Binding(
+                                get: { currentColor },
+                                set: { newColor in
+                                    if let paper = ScreenplayPaperColor(NSColor(newColor)) {
+                                        draft[index].customColorHex = paper.hex
+                                    }
+                                }
+                            ), supportsOpacity: false)
+                            .labelsHidden()
+                        }
+                    }
                 }.padding(8)
             }
             GroupBox("版式（英寸 / 点）") {
@@ -150,7 +189,7 @@ struct ScreenplayElementSettingsView: View {
                         Toggle("⇧", isOn: binding(index, \.shortcutUsesShift))
                     }
                     if let hint = ScreenplayElementStyleEditingPolicy.shortcutIssue(for: style, in: draft) {
-                        Text(hint).font(.caption).foregroundStyle(.secondary)
+                        Text(hint).interfaceFont(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(8)
             }
@@ -228,6 +267,7 @@ struct ScreenplayElementSettingsView: View {
         let face = ScreenplayElementFontFace.resolve(style, size: size)
         let sample = Text(previewText(for: style))
             .font(Font(face.font))
+            .foregroundStyle(ScreenplayElementPalette.swiftUIColor(for: style, isDark: colorScheme == .dark))
             .textCase(style.isUppercase ? .uppercase : nil)
         Group {
             if face.obliqueness != nil {

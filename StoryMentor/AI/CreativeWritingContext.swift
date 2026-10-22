@@ -78,6 +78,86 @@ nonisolated struct CreativeWritingContextPacket: Sendable {
     var omittedPlanTitles: [String] = []
 }
 
+/// 八卦周天推演全流程结果的上下文载荷
+nonisolated struct BaguaRitualContextPayload: Codable, Sendable {
+    struct HexagramInfo: Codable, Sendable {
+        let name: String
+        let upper: String
+        let lower: String
+        let movingLines: [Int]
+        let structuralNotes: [String]
+    }
+
+    struct OracleInfo: Codable, Sendable {
+        let image: String
+        let mainBrain: String
+        let yongShen: String
+        let jiShen: String
+        let yuanShen: String
+        let yangCore: String
+        let yinCore: String
+        let coreTension: String
+        let shiWei: String
+        let verdict: String
+    }
+
+    struct PersonaInfo: Codable, Sendable {
+        let name: String
+        let trigram: String
+        let role: String
+        let relation: String
+        let desire: String
+        let cost: String
+        let tieToMain: String
+    }
+
+    struct FoldInfo: Codable, Sendable {
+        let index: Int
+        let trigram: String
+        let title: String
+        let guanMu: String
+        let action: String
+        let reversal: String
+        /// 程序定下的定象：只给本集所在之折
+        var anchors: [String]? = nil
+    }
+
+    struct StagingInfo: Codable, Sendable {
+        let foldIndex: Int
+        let episodeRange: String
+        let title: String
+        let hook: String
+        let cliffhanger: String
+    }
+
+    struct EpisodeOutlineInfo: Codable, Sendable {
+        let episode: Int
+        let foldIndex: Int
+        let trigram: String
+        let title: String
+        let situation: String
+        let conflict: String
+        let cliffhanger: String
+    }
+
+    let invocation: String
+    let hexagram: HexagramInfo?
+    let oracle: OracleInfo?
+    let personas: [PersonaInfo]
+    let folds: [FoldInfo]
+    /// 本集所在之折（不足八集时一集管几折，各折都在）
+    let currentFold: [FoldInfo]
+    let currentEpisodeStagings: [StagingInfo]
+    let allStagings: [StagingInfo]
+    /// 本集的收尾形态：留扣或大收煞，连同写法
+    let endingMode: String?
+    let currentEpisodeOutline: EpisodeOutlineInfo?
+    let previousEpisodeOutline: EpisodeOutlineInfo?
+    let allEpisodeOutlines: [EpisodeOutlineInfo]
+    let previousEpisodeEndingText: String?
+}
+
+
 /// A deterministic lexical search over every episode, followed by a bounded
 /// source packet. This is retrieval coverage, not a semantic consistency score.
 nonisolated enum CreativeWritingContextBuilder {
@@ -148,8 +228,11 @@ nonisolated enum CreativeWritingContextBuilder {
                 + decisions.map(\.text).joined().utf16.count + storyNotes.map(\.text).joined().utf16.count <= 24_000 else {
             throw WorkbenchError.message("本轮指令或记忆过长，请只保留这次需要的决定、计划和问题。")
         }
+        // 首尾帧 must see the ending it leads into, not only its first lines.
+        let bridges = intent.writingGoal?.reach == .bridge
         let insertionPoint = intent.writingGoal?.kind == .insertion
-            ? InsertionPoint(text: target.text, location: scope.range.location) : nil
+            ? InsertionPoint(text: target.text, location: scope.range.location,
+                             afterUTF16: bridges ? insertionPointUTF16 * 2 : insertionPointUTF16 / 2) : nil
         let plan = intent.episodePlan.map(boundedPlan)
         let planText = intent.episodePlan.map { plan in
             plan.cards.map { $0.title + "\n" + $0.text }.joined(separator: "\n")
@@ -171,7 +254,8 @@ nonisolated enum CreativeWritingContextBuilder {
         let targetRange = composedRange(
             text: target.text,
             location: max(0, scope.range.location - beforeBudget),
-            end: min(targetLength, scope.range.location + scope.range.length + neighboringContextUTF16)
+            end: min(targetLength, scope.range.location + scope.range.length
+                     + (bridges ? insertionContextUTF16 : neighboringContextUTF16))
         )
         var excerpts = [CreativeContextExcerpt(source: target, range: targetRange)]
         for span in intent.protectedSpans {
@@ -265,6 +349,22 @@ nonisolated enum CreativeWritingContextBuilder {
             excerptDocuments: readIDs.count - completeCount,
             omittedDocuments: sources.count - readIDs.count
         )
+        let currentEpisode = intent.episodeOrdinal ?? intent.episodePlan?.episode ?? 1
+        var previousEpisodeEndingText: String? = nil
+        if currentEpisode > 1 {
+            let prevEpStr = "第\(currentEpisode - 1)集"
+            if let prevDoc = sources.first(where: {
+                $0.documentID != target.documentID && ($0.title.contains(prevEpStr) || $0.title.contains("\(currentEpisode - 1)"))
+            }) {
+                previousEpisodeEndingText = episodeEnding(of: prevDoc.text)
+            }
+        }
+        // 全剧集数取作品框架（资料第一条「集数：N 集」），集归何折与收尾形态都按它算。
+        let episodeTotal = (intent.storyMaterials ?? []).first { $0.kind == WorkFrame.title }
+            .flatMap { WorkFrame.episodeCount(in: $0.text) }
+        let baguaPayload = buildBaguaPayload(intent.baguaRitual, currentEpisode: currentEpisode,
+                                             episodeTotal: episodeTotal,
+                                             previousEpisodeEndingText: previousEpisodeEndingText)
         let input = Input(
             instruction: intent.instruction, mode: intent.mode.title,
             writingGoal: intent.writingGoal,
@@ -273,6 +373,7 @@ nonisolated enum CreativeWritingContextBuilder {
             authorDecisions: decisions, storyNotes: storyNotes,
             storyMaterials: materials.entries, materialsCoverage: materials.coverage,
             episodePlan: plan?.entry,
+            baguaRitual: baguaPayload,
             conversation: retainedConversation,
             omittedConversationMessages: conversation.count - retainedConversation.count,
             sourceManifest: sources.map { Manifest(source: $0) },
@@ -285,6 +386,137 @@ nonisolated enum CreativeWritingContextBuilder {
             input: encoded, fingerprint: LockedBundleStore.hash(encoded), excerpts: excerpts,
             readDocumentIDs: sources.filter { readIDs.contains($0.documentID) }.map(\.documentID),
             coverage: coverage, materials: materials.coverage, omittedPlanTitles: plan?.omitted ?? []
+        )
+    }
+
+
+    /// 一集正文的结尾：最后 limit 个字，空稿为 nil。正文试写承接上一集、分集纪从第N集起重推都用它。
+    static func episodeEnding(of text: String, limit: Int = 600) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.suffix(min(limit, trimmed.count)))
+    }
+
+    static func buildBaguaPayload(_ record: BaguaRitualRecord?, currentEpisode: Int?, episodeTotal: Int? = nil,
+                                  previousEpisodeEndingText: String?) -> BaguaRitualContextPayload? {
+        guard let record else { return nil }
+        guard record.oracle != nil || !record.personas.isEmpty || !record.folds.isEmpty || !record.stagings.isEmpty || !record.episodeOutlines.isEmpty else { return nil }
+
+        let hexInfo = record.cast.map { cast in
+            BaguaRitualContextPayload.HexagramInfo(
+                name: cast.primary.fullName,
+                upper: cast.primary.upper.rawValue,
+                lower: cast.primary.lower.rawValue,
+                movingLines: cast.movingLines,
+                structuralNotes: cast.structuralNotes
+            )
+        }
+
+        let oracleInfo = record.oracle.map { oracle in
+            BaguaRitualContextPayload.OracleInfo(
+                image: oracle.image,
+                mainBrain: oracle.mainBrain,
+                yongShen: oracle.yongShen,
+                jiShen: oracle.jiShen,
+                yuanShen: oracle.yuanShen,
+                yangCore: oracle.yangCore,
+                yinCore: oracle.yinCore,
+                coreTension: oracle.coreTension,
+                shiWei: oracle.shiWei,
+                verdict: oracle.verdict
+            )
+        }
+
+        let personaInfos = record.personas.map { p in
+            BaguaRitualContextPayload.PersonaInfo(
+                name: p.name,
+                trigram: p.trigramRaw,
+                role: p.role,
+                relation: p.relation,
+                desire: p.desire,
+                cost: p.cost,
+                tieToMain: p.tieToMain
+            )
+        }
+
+        let foldInfos = record.folds.map { f in
+            BaguaRitualContextPayload.FoldInfo(
+                index: f.index,
+                trigram: f.trigramRaw,
+                title: f.title,
+                guanMu: f.guanMu,
+                action: f.action,
+                reversal: f.reversal
+            )
+        }
+
+        // 本集所在之折：分集纪里有本集，以它为准（程序分配）；没有就按作品框架的集数算。
+        let episode = max(1, currentEpisode ?? 1)
+        let outline = record.episodeOutlines.first { $0.episode == episode }
+        let total = episodeTotal ?? record.episodeOutlines.map(\.episode).max()
+        var span: ClosedRange<Int>? = outline?.foldSpan
+        if span == nil, let total, episode <= total {
+            span = BaguaZhouTian.episodeFoldSpans(total: total)[episode - 1]
+        }
+        let anchors = record.cast.map(BaguaZhouTian.anchors(for:)) ?? [:]
+        var currentFolds: [BaguaRitualContextPayload.FoldInfo] = []
+        var currentStagings: [BaguaStagingScene] = []
+        if let span {
+            for f in record.folds.sorted(by: { $0.index < $1.index }) where span.contains(f.index) {
+                var info = BaguaRitualContextPayload.FoldInfo(
+                    index: f.index, trigram: f.trigramRaw, title: f.title,
+                    guanMu: f.guanMu, action: f.action, reversal: f.reversal
+                )
+                info.anchors = anchors[f.index]
+                currentFolds.append(info)
+            }
+            currentStagings = record.stagings.filter { span.contains($0.foldIndex) }
+        }
+        let endingMode = total.map { total -> String in
+            BaguaEndingMode.mode(forEpisode: episode, total: total, finalOverride: record.endingOverride).rule
+        }
+        let stagingInfos: (BaguaStagingScene) -> BaguaRitualContextPayload.StagingInfo = { s in
+            BaguaRitualContextPayload.StagingInfo(
+                foldIndex: s.foldIndex,
+                episodeRange: s.episodeRange,
+                title: s.title,
+                hook: s.hook,
+                cliffhanger: s.cliffhanger
+            )
+        }
+
+        let currentOutline = currentEpisode.flatMap { ep in
+            record.episodeOutlines.first(where: { $0.episode == ep })
+        }
+        let prevOutline = currentEpisode.flatMap { ep in
+            record.episodeOutlines.first(where: { $0.episode == ep - 1 })
+        }
+        let outlineInfos: (BaguaZhouTianEpisode) -> BaguaRitualContextPayload.EpisodeOutlineInfo = { o in
+            BaguaRitualContextPayload.EpisodeOutlineInfo(
+                episode: o.episode,
+                foldIndex: o.foldIndex,
+                trigram: o.trigramRaw,
+                title: o.title,
+                situation: o.situation,
+                conflict: o.conflict,
+                cliffhanger: o.cliffhanger
+            )
+        }
+
+        return BaguaRitualContextPayload(
+            invocation: record.invocation,
+            hexagram: hexInfo,
+            oracle: oracleInfo,
+            personas: personaInfos,
+            folds: foldInfos,
+            currentFold: currentFolds,
+            currentEpisodeStagings: currentStagings.map(stagingInfos),
+            allStagings: record.stagings.map(stagingInfos),
+            endingMode: endingMode,
+            currentEpisodeOutline: currentOutline.map(outlineInfos),
+            previousEpisodeOutline: prevOutline.map(outlineInfos),
+            allEpisodeOutlines: record.episodeOutlines.map(outlineInfos),
+            previousEpisodeEndingText: previousEpisodeEndingText
         )
     }
 
@@ -337,14 +569,21 @@ nonisolated enum CreativeWritingContextBuilder {
             return terms.reduce(0) { $0 + (text.range(of: $1, options: [.literal, .caseInsensitive]) == nil ? 0 : min($1.count, 6)) }
         }
         func size(_ material: CreativeStoryMaterial) -> Int { material.title.utf16.count + material.text.utf16.count }
+        func isFrame(_ material: CreativeStoryMaterial) -> Bool {
+            material.group.canonical == .theme || material.group == .premise || material.group == .genre
+                || [WorkshopArea.premise.title, WorkshopArea.genre.title].contains(material.kind)
+        }
         func ranked(_ items: [CreativeStoryMaterial]) -> [(material: CreativeStoryMaterial, score: Int)] {
             items.map { ($0, score($0)) }.sorted { lhs, rhs in
-                // 故事类型 says what kind of work this is, whatever this request is about.
-                let leftGenre = lhs.material.group == .genre, rightGenre = rhs.material.group == .genre
-                if leftGenre != rightGenre { return leftGenre }
+                // Keep the 主题 table, an old premise and any inherited format constraints
+                // available even when this request is about another part of the story.
+                if lhs.material.isWorkFrame != rhs.material.isWorkFrame { return lhs.material.isWorkFrame }
+                let leftPremise = isFrame(lhs.material)
+                let rightPremise = isFrame(rhs.material)
+                if leftPremise != rightPremise { return leftPremise }
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
-                let left = groups.firstIndex(of: lhs.material.group) ?? 0
-                let right = groups.firstIndex(of: rhs.material.group) ?? 0
+                let left = groups.firstIndex(of: lhs.material.group.canonical) ?? 0
+                let right = groups.firstIndex(of: rhs.material.group.canonical) ?? 0
                 if left != right { return left < right }
                 return lhs.material.id.uuidString < rhs.material.id.uuidString
             }
@@ -369,8 +608,10 @@ nonisolated enum CreativeWritingContextBuilder {
             references += 1
         }
         let entries = chosen.sorted { lhs, rhs in
-            let left = groups.firstIndex(of: lhs.group) ?? 0
-            let right = groups.firstIndex(of: rhs.group) ?? 0
+            if lhs.isWorkFrame != rhs.isWorkFrame { return lhs.isWorkFrame }
+            if isFrame(lhs) != isFrame(rhs) { return isFrame(lhs) }
+            let left = groups.firstIndex(of: lhs.group.canonical) ?? 0
+            let right = groups.firstIndex(of: rhs.group.canonical) ?? 0
             if left != right { return left < right }
             if lhs.isBinding != rhs.isBinding { return lhs.isBinding }
             return lhs.id.uuidString < rhs.id.uuidString
@@ -509,9 +750,12 @@ nonisolated enum CreativeWritingContextBuilder {
         let episode: Int?
         let text: String
 
+        let references: [MaterialReference]
+
         init(_ material: CreativeStoryMaterial) {
+            references = material.references ?? []
             id = material.id
-            group = material.group.title
+            group = material.groupTitle
             kind = material.kind
             title = material.title
             status = material.status.rawValue
@@ -553,10 +797,10 @@ nonisolated enum CreativeWritingContextBuilder {
         let before: String
         let after: String
 
-        init(text: String, location: Int) {
+        init(text: String, location: Int, afterUTF16: Int) {
             let value = text as NSString
             let start = max(0, location - CreativeWritingContextBuilder.insertionPointUTF16)
-            let end = min(value.length, location + CreativeWritingContextBuilder.insertionPointUTF16 / 2)
+            let end = min(value.length, location + afterUTF16)
             // An empty side stays empty; NSString would widen it to a character.
             before = location > start ? value.substring(with: value.rangeOfComposedCharacterSequences(
                 for: NSRange(location: start, length: location - start))) : ""
@@ -579,6 +823,7 @@ nonisolated enum CreativeWritingContextBuilder {
         let storyMaterials: [MaterialEntry]
         let materialsCoverage: CreativeMaterialCoverage
         let episodePlan: EpisodePlanEntry?
+        let baguaRitual: BaguaRitualContextPayload?
         let conversation: [ChatMessage]
         let omittedConversationMessages: Int
         let sourceManifest: [Manifest]

@@ -9,11 +9,20 @@ import Observation
 final class AuthoringDesk {
     /// The stroke composer at the foot of the page.
     var isComposing = false
-    var composerScope: CreativeCaptureScope = .insertion
+    var composerScope: CreativeCaptureScope = .insertion {
+        didSet {
+            removeUnsupportedQuickAction()
+            if let kind = composerScope.writingKind, !composerReach.fits(kind) { composerReach = .exchange }
+        }
+    }
     var composerText = ""
     var composerStopAt = ""
+    /// 一个来回, 首尾帧 or 写完本集.
+    var composerReach = CreativeWritingGoal.Reach.exchange
     var composerPreservations = ""
     var composerIsBold = false
+    private var composerQuickAction: CreativeQuickAction?
+    private var quickActionText = ""
 
     /// The proposal buffer replacing the formal paper on screen. The formal
     /// editor stays mounted underneath with its selection and undo history.
@@ -50,6 +59,16 @@ final class AuthoringDesk {
     @ObservationIgnored var debugActions: (() -> AuthoringActions)?
     /// The quiet notice's "在纸面上看". For UI harness tests.
     @ObservationIgnored var debugOpenTrial: (() -> Void)?
+    /// A 试一笔 to send the way its composer did, before 看一眼 took its
+    /// place: only so harness tests can put a trial on the paper. The page
+    /// sends it when this changes.
+    var debugStroke: DebugStroke?
+
+    struct DebugStroke: Equatable {
+        let id = UUID()
+        let text: String
+        let scope: CreativeCaptureScope
+    }
     #endif
 
     func open(_ projection: ProposalProjection, text: String,
@@ -89,8 +108,38 @@ final class AuthoringDesk {
     func clearComposer() {
         composerText = ""
         composerStopAt = ""
+        composerReach = .exchange
         composerPreservations = ""
         composerIsBold = false
+        composerQuickAction = nil
+        quickActionText = ""
+    }
+
+    /// An unchanged preset can be swapped without stacking contradictory asks.
+    /// Anything the author has edited belongs to them and stays in the field.
+    func useQuickAction(_ action: CreativeQuickAction) {
+        guard action.supports(composerScope) else { return }
+        if composerQuickAction == action,
+           !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        let authorText = removingUnchangedQuickAction(from: composerText)
+        quickActionText = action.instruction
+        composerQuickAction = action
+        composerText = authorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? quickActionText : quickActionText + "\n\n" + authorText
+    }
+
+    private func removeUnsupportedQuickAction() {
+        guard let action = composerQuickAction, !action.supports(composerScope) else { return }
+        composerText = removingUnchangedQuickAction(from: composerText)
+        composerQuickAction = nil
+        quickActionText = ""
+    }
+
+    private func removingUnchangedQuickAction(from text: String) -> String {
+        guard !quickActionText.isEmpty else { return text }
+        if text == quickActionText { return "" }
+        let prefix = quickActionText + "\n\n"
+        return text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : text
     }
 
     func reset() {

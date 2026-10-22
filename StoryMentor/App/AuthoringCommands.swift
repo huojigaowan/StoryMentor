@@ -1,21 +1,25 @@
 import SwiftUI
 
-/// The writing-and-trying actions of the focused screenplay window. One key,
-/// ⌘↩, always means the next natural step: open a stroke, send it, or keep
-/// the trial on the page.
+/// The keyboard's actions of the focused screenplay window. ⌘↩ means
+/// 试一笔 / 发送 / 留下这份试稿; ⌘. 收起或暂放试稿; ⌥⌘I 打开或关闭依据与讨论/看一眼面板。
 struct AuthoringActions {
-    let canStroke: Bool
-    let isComposing: Bool
+    /// 看一眼 can be sent from here.
+    var canGlance: Bool = false
+    /// 试一笔 can be opened from here.
+    var canStroke: Bool = false
+    /// Stroke composer bar is active on the paper.
+    var isComposing: Bool = false
+    /// A trial is on the paper.
     let isPreviewing: Bool
     let canKeep: Bool
     let canKeepOnlyHere: Bool
-    let canTryAnother: Bool
+    /// A look being sent, composer open, or a trial on the paper, for ⌘. to put away.
+    let canDismiss: Bool
+    /// Keeps the trial on the paper, sends stroke if composing, or opens 试一笔.
     let primary: () -> Void
     let keepOnlyHere: () -> Void
-    let tryAnother: () -> Void
     let dismiss: () -> Void
-    let discuss: () -> Void
-    let memory: () -> Void
+    let togglePanel: () -> Void
 }
 
 private struct AuthoringActionsKey: FocusedValueKey {
@@ -23,8 +27,8 @@ private struct AuthoringActionsKey: FocusedValueKey {
 }
 
 /// The same actions for the 资料 entry in front. When present they win: the
-/// hidden 正文 keeps publishing its own while the 资料 page is up, and in 并排
-/// the 资料 page publishes only while it holds the keyboard.
+/// hidden 正文 keeps publishing its own while a 资料 entry is open beside the
+/// 节拍板, and a 资料 paper beside 正文 publishes only while it holds the keyboard.
 private struct MaterialActionsKey: FocusedValueKey {
     typealias Value = AuthoringActions
 }
@@ -41,39 +45,6 @@ extension FocusedValues {
     }
 }
 
-struct AuthoringCommands: Commands {
-    @FocusedValue(\.authoringActions) private var paperActions
-    @FocusedValue(\.materialActions) private var materialActions
-
-    private var actions: AuthoringActions? { materialActions ?? paperActions }
-
-    var body: some Commands {
-        CommandMenu("创作") {
-            Button(primaryTitle) { actions?.primary() }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(actions.map { $0.isPreviewing ? !$0.canKeep : !$0.canStroke } ?? true)
-            Button("只留光标处这一处") { actions?.keepOnlyHere() }
-                .keyboardShortcut(.return, modifiers: [.command, .option])
-                .disabled(actions?.canKeepOnlyHere != true)
-            Button("再试一版") { actions?.tryAnother() }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(actions?.canTryAnother != true)
-            Button(actions?.isPreviewing == true ? "暂放试稿，回到正文" : "收起试一笔") { actions?.dismiss() }
-                .keyboardShortcut(".", modifiers: .command)
-                .disabled(actions.map { !$0.isPreviewing && !$0.isComposing } ?? true)
-            Divider()
-            Button("依据与讨论…") { actions?.discuss() }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(actions == nil)
-            Button("故事记忆…") { paperActions?.memory() }
-                .disabled(paperActions == nil)
-        }
-    }
-
-    private var primaryTitle: String {
-        guard let actions else { return "试一笔…" }
-        if actions.isPreviewing { return "留下这份试稿" }
-        if actions.isComposing { return "发送这一笔" }
-        return "试一笔…"
-    }
-}
+// The page's toolbar and the 看一眼 panel own the visible actions.
+// WritingKeyboardShortcuts keeps their keyboard equivalents without adding
+// a second set of buttons to the macOS menu bar.

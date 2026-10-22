@@ -22,14 +22,14 @@ struct CreativeWritingComposer: View {
             Text(stopAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                  ? "先试一小场。你随时可以亲手写、调整或换个走向。"
                  : "本次围绕这个情节点起草，可以跨场推进；未写到时会在说明中交代。")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             DisclosureGroup("有特别想保留的东西？", isExpanded: $showsPreservations) {
                 TextField("例如一句对白、人物关系或结尾", text: $preservations, axis: .vertical)
                     .lineLimit(1...3).textFieldStyle(.roundedBorder)
                     .accessibilityLabel("新写时希望保留的内容，可留空")
                     .padding(.top, 6)
             }
-            .font(.callout)
+            .interfaceFont(.callout)
         }
         .writingToolsBehavior(.disabled)
         .accessibilityIdentifier("creative.writing-composer")

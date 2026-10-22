@@ -57,8 +57,7 @@ nonisolated enum WorkbenchError: LocalizedError {
 nonisolated struct LockedBundleStore: Sendable {
     let root: URL
     static func project(_ id: UUID) throws -> Self {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory,
-            in: .userDomainMask, appropriateFor: nil, create: true)
+        let support = ApplicationDataLocation.currentRoot
         return Self(root: support.appendingPathComponent("\(ProductIdentity.applicationSupportFolder)/Projects/\(id.uuidString)", isDirectory: true))
     }
     static func hash(_ text: String) -> String {

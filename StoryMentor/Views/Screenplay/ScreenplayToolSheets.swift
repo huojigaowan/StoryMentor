@@ -18,6 +18,7 @@ enum ScreenplayCommand: Hashable, Identifiable {
     case spelling
     case targetLength
     case nameDatabase
+    case englishNameDatabase
     case macros
     case nonSpeaking
     case documentLabel
@@ -69,6 +70,8 @@ enum ScreenplayColorChoice {
 struct ScreenplayToolContext {
     let session: ScreenplayStudioSession
     let controller: FountainEditorController
+    /// 当前这一集的译文；英文人名库读写其中的全剧译名。
+    var translation: ScreenplayTranslationModel?
 
     var text: String { controller.flushEditing() ?? session.text }
     var styles: [ScreenplayElementStyleDefinition] { session.workspace.elementStyles }
@@ -79,6 +82,11 @@ struct ScreenplayToolContext {
     var production: ScreenplayProductionOptions { session.productionOptions }
     var speakers: [String] { ScreenplayReports.speakers(in: paragraphs) }
     var selection: NSRange { controller.selectedRange }
+    /// 打印版的分页，和导出的 PDF 同一次排版。要排整集，只在打开面板时取一次。
+    var pagination: ScreenplayPrintRenderer.Pagination {
+        ScreenplayPrintRenderer.pagination(text: text, assignments: session.paragraphAssignments, styles: styles,
+                                           document: options, production: production)
+    }
 
     func select(_ range: NSRange) {
         controller.selectRange(range)
@@ -87,6 +95,12 @@ struct ScreenplayToolContext {
     /// 整篇替换会记一个版本快照，并且是一次原生撤销。
     func replaceAll(_ value: String, title: String) {
         session.replaceDocument(with: value, title: title)
+    }
+
+    /// 几处替换：记一个版本快照，一次原生撤销。
+    @discardableResult
+    func replace(_ edits: [ScreenplayTextReplacement], title: String) -> Bool {
+        session.replace(edits, title: title)
     }
 
     func saveOptions(_ mutate: (inout ScreenplayDocumentOptions) -> Void) {
@@ -115,6 +129,7 @@ struct ScreenplayToolHost: View {
         case .spelling: ScreenplaySpellingSheet(context: context, dismiss: dismiss)
         case .targetLength: ScreenplayTargetLengthSheet(context: context, dismiss: dismiss)
         case .nameDatabase: ScreenplayNameDatabaseSheet(context: context, dismiss: dismiss)
+        case .englishNameDatabase: ScreenplayEnglishNameSheet(context: context, dismiss: dismiss)
         case .macros: ScreenplayMacroSheet(context: context, dismiss: dismiss)
         case .nonSpeaking: ScreenplayNonSpeakingSheet(context: context, dismiss: dismiss)
         case .documentLabel: ScreenplayDocumentLabelSheet(context: context, dismiss: dismiss)
@@ -131,7 +146,7 @@ struct ScreenplayToolHost: View {
 
 // MARK: - 共用控件
 
-private struct SheetFrame<Content: View>: View {
+struct SheetFrame<Content: View>: View {
     let title: String
     let width: CGFloat
     let dismiss: () -> Void
@@ -140,7 +155,7 @@ private struct SheetFrame<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(title).font(.headline)
+                Text(title).interfaceFont(.headline)
                 Spacer()
                 Button("完成", action: dismiss)
                     .keyboardShortcut(.cancelAction)
@@ -215,7 +230,7 @@ private struct ScreenplayFindSheet: View {
                     context.select(match.range)
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(match.type.rawValue).font(.caption).foregroundStyle(.secondary)
+                        Text(match.type.rawValue).interfaceFont(.caption).foregroundStyle(.secondary)
                         Text(match.context).lineLimit(2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -234,8 +249,8 @@ private struct ScreenplayFindSheet: View {
     private func replaceAll() {
         let current = ScreenplayFinder.matches(in: context.text, query: query, paragraphs: context.paragraphs)
         guard !current.isEmpty else { return }
-        let value = ScreenplayFinder.replacing(current, in: context.text, with: query.replacement)
-        context.replaceAll(value, title: "全部替换「\(query.find)」")
+        guard context.replace(ScreenplayFinder.replacements(current, with: query.replacement),
+                              title: "全部替换「\(query.find)」") else { return }
         dismiss()
     }
 }
@@ -254,6 +269,8 @@ private struct ScreenplayGoToSheet: View {
     let dismiss: () -> Void
     @State private var target: Target = .scene
     @State private var number = ""
+    /// 打印版的页，和“打印 → 页范围”的页号一样。
+    @State private var pages: [ScreenplayPrintRenderer.Pagination.Page] = []
 
     var body: some View {
         SheetFrame(title: "跳转到", width: 420, dismiss: dismiss) {
@@ -269,13 +286,15 @@ private struct ScreenplayGoToSheet: View {
                 switch target {
                 case .scene:
                     ForEach(scenes(), id: \.number) { scene in
-                        row(scene.hasHeading ? "第\(scene.number)场　\(scene.heading)" : "第\(scene.number)场（未建立场景标题）") {
+                        row(scene.hasHeading ? "\(scene.title)　\(scene.heading)" : "\(scene.title)（未建立场景标题）") {
                             if let first = scene.paragraphs.first { context.select(NSRange(location: first.range.location, length: 0)) }
                         }
                     }
                 case .page:
-                    ForEach(Array(context.session.pages.enumerated()), id: \.offset) { index, page in
-                        row("第 \(index + 1) 页") { context.select(NSRange(location: page.range.location, length: 0)) }
+                    ForEach(Array(pages.enumerated()), id: \.offset) { index, page in
+                        row(page.number == index + 1 ? "第 \(index + 1) 页" : "第 \(index + 1) 页（页码 \(page.number)）") {
+                            context.select(NSRange(location: page.range.location, length: 0))
+                        }
                     }
                 case .bookmark:
                     ForEach(context.options.bookmarks) { bookmark in
@@ -286,12 +305,17 @@ private struct ScreenplayGoToSheet: View {
             .frame(minHeight: 260)
             if target != .bookmark {
                 HStack {
+                    if target == .page {
+                        Text("按打印版分页，和打印的页范围一致；纸面上的分页线只是参照。")
+                            .interfaceFont(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button("前往", action: jumpToNumber)
                         .disabled(Int(number) == nil)
                 }
             }
         }
+        .onAppear { pages = context.pagination.pages }
     }
 
     private func scenes() -> [ScreenplaySceneSlice] {
@@ -309,7 +333,6 @@ private struct ScreenplayGoToSheet: View {
                 context.select(NSRange(location: first.range.location, length: 0))
             }
         case .page:
-            let pages = context.session.pages
             if pages.indices.contains(value - 1) {
                 context.select(NSRange(location: pages[value - 1].range.location, length: 0))
             }
@@ -333,45 +356,78 @@ private struct ScreenplayRenameSheet: View {
     let dismiss: () -> Void
     @State private var oldName = ""
     @State private var newName = ""
+    /// 打开时读一次全剧；读不出来时（已经告诉作者）只列这一集的人物。
+    @State private var survey: ScreenplayCharacterRenameSurvey?
+    /// 正文里读音相同的其他写法，勾上的一起改。
+    @State private var soundAlikes: [ScreenplayCharacterRenameSurvey.SoundAlike] = []
+    @State private var included: Set<String> = []
+    @State private var count = ScreenplayCharacterRenameSurvey.Count()
+
+    private var original: String { oldName.trimmingCharacters(in: .whitespaces) }
+    private var target: String { newName.trimmingCharacters(in: .whitespaces) }
+    /// 要改的写法；已经是新名字的那个不算（选“沈清烟”、勾上“沈清晏”，就是把后者并过来）。
+    private var names: [String] {
+        ([original] + soundAlikes.map(\.name).filter(included.contains)).filter { !$0.isEmpty && $0 != target }
+    }
 
     var body: some View {
-        SheetFrame(title: "角色全局改名", width: 420, dismiss: dismiss) {
-            Picker("原名", selection: $oldName) {
-                Text("选择人物").tag("")
-                ForEach(context.speakers, id: \.self) { Text($0).tag($0) }
+        SheetFrame(title: "角色全局改名", width: 440, dismiss: dismiss) {
+            HStack {
+                TextField("原名", text: $oldName)
+                Menu("人物") {
+                    ForEach(survey?.speakers ?? context.speakers, id: \.self) { name in
+                        Button(name) { oldName = name }
+                    }
+                }
+                .fixedSize()
             }
             TextField("新名字", text: $newName)
-            Text("只改人物行上的名字，对白和动作里的同名字不改。改动覆盖全部分集，一次 ⌘Z 撤回当前这一集。")
-                .font(.caption).foregroundStyle(.secondary)
+            if !soundAlikes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("正文里还有读音相同的写法，勾上的一起改：")
+                        .interfaceFont(.caption).foregroundStyle(.secondary)
+                    ForEach(soundAlikes) { alike in
+                        Toggle(isOn: Binding(
+                            get: { included.contains(alike.name) },
+                            set: { if $0 { included.insert(alike.name) } else { included.remove(alike.name) } }
+                        )) {
+                            Text("\(alike.name)　全剧 \(alike.count) 处\(alike.isSpeaker ? "（也上过人物行，可能是另一个人物）" : "")")
+                        }
+                    }
+                }
+            }
+            Text("原名可以从“人物”里选，也可以直接输入正文里的写法。整部剧所有分集一起改，人物行、对白、动作、场景标题里的这个名字都改；不拆开更长的人物名（改“李明”不碰“李明亮”），单字名只改人物行。改之前每一集各记一个版本快照，可从版本历史恢复；当前这一集一次 ⌘Z 撤回。")
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             HStack {
-                Text("本集将改 \(ScreenplayCharacterRenamer.rename(oldName, to: newName, in: context.text, paragraphs: context.paragraphs).count) 处")
+                Text(summary)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("改名", action: apply)
-                    .disabled(oldName.isEmpty || newName.trimmingCharacters(in: .whitespaces).isEmpty || oldName == newName)
+                    .disabled(target.isEmpty || names.isEmpty)
             }
         }
+        .onAppear { survey = context.session.characterRenameSurvey() }
+        .onChange(of: oldName) {
+            soundAlikes = survey?.soundAlikes(of: original) ?? []
+            included = Set(soundAlikes.filter { !$0.isSpeaker }.map(\.name))
+            recount()
+        }
+        .onChange(of: included) { recount() }
+        .onChange(of: newName) { recount() }
+    }
+
+    private func recount() {
+        count = survey?.count(of: names) ?? .init()
+    }
+
+    private var summary: String {
+        if count.others == 0 { return "全剧将改 \(count.total) 处" }
+        return "全剧将改 \(count.total) 处：本集 \(count.current) 处，其他 \(count.otherEpisodes) 集 \(count.others) 处"
     }
 
     private func apply() {
-        let current = ScreenplayCharacterRenamer.rename(oldName, to: newName, in: context.text, paragraphs: context.paragraphs)
-        if current.count > 0 {
-            context.replaceAll(current.text, title: "角色改名：\(oldName) → \(newName)")
-        }
-        let session = context.session
-        var changed = false
-        for episode in session.project.episodes where episode.id != session.workspace.projectID {
-            let paragraphs = ScreenplayElementResolver.paragraphs(in: episode.bodyText, assignments: [], styles: [])
-            let renamed = ScreenplayCharacterRenamer.rename(oldName, to: newName, in: episode.bodyText, paragraphs: paragraphs)
-            if renamed.count > 0 {
-                episode.bodyText = renamed.text
-                changed = true
-            }
-        }
-        if changed {
-            session.project.touch()
-            try? ProjectPersistenceStore.savePendingChanges(in: session.modelContext)
-        }
+        // 出错时会话已经弹出说明，面板留着，作者可以再试。
+        guard context.session.renameCharacterEverywhere(names, to: target) != nil else { return }
         dismiss()
     }
 }
@@ -428,7 +484,7 @@ private struct ScreenplayPrintSheet: View {
                     }
                     if scopeKind == .scenes {
                         List(scenes(), id: \.number) { scene in
-                            Toggle(scene.hasHeading ? "第\(scene.number)场 \(scene.heading)" : "第\(scene.number)场", isOn: Binding(
+                            Toggle(scene.hasHeading ? "\(scene.title) \(scene.heading)" : scene.title, isOn: Binding(
                                 get: { selectedScenes.contains(scene.number) },
                                 set: { on in
                                     if on { selectedScenes.insert(scene.number) } else { selectedScenes.remove(scene.number) }
@@ -449,7 +505,7 @@ private struct ScreenplayPrintSheet: View {
                     Button("打印…", action: printPDF)
                         .disabled(pdf == nil)
                     if !status.isEmpty {
-                        Text(status).font(.caption).foregroundStyle(.secondary)
+                        Text(status).interfaceFont(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: 220, alignment: .leading)
@@ -502,6 +558,7 @@ private struct ScreenplayPrintSheet: View {
     }
 
     private func save() {
+        preview()
         guard let data = pdf?.dataRepresentation() else { return }
         let file = ManuscriptExport.File(
             name: ManuscriptExport.filename(context.session.project.title, "剧本打印版"),
@@ -518,6 +575,7 @@ private struct ScreenplayPrintSheet: View {
     }
 
     private func printPDF() {
+        preview()
         guard let pdf, let operation = pdf.printOperation(for: NSPrintInfo.shared, scalingMode: .pageScaleToFit, autoRotate: true) else {
             status = "无法打印。"
             return
@@ -538,9 +596,9 @@ private struct ScreenplayTitlePageSheet: View {
         SheetFrame(title: "标题页", width: 420, dismiss: dismiss) {
             Toggle("打印时加标题页", isOn: $enabled)
             Text("每行一项，例如片名、作者、联系方式、日期。标题页不计页码。")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             TextEditor(text: $lines)
-                .font(.body)
+                .interfaceFont(.body)
                 .frame(height: 200)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
             HStack {
@@ -582,7 +640,7 @@ private struct ScreenplayWatermarkSheet: View {
                 Slider(value: $size, in: 12...96)
             }
             Text("只影响打印版 PDF。水印是可见文字，不保证无法去除。")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("保存") {
@@ -612,22 +670,19 @@ private struct ScreenplayReportSheet: View {
     let kind: ScreenplayReportKind
     let context: ScreenplayToolContext
     let dismiss: () -> Void
+    /// 打开时排一次；场长和页数要排整集的打印版，不随每次重绘再排。
+    @State private var table: ScreenplayReportTable?
 
     var body: some View {
-        let table = ScreenplayReports.table(kind, inputs: ScreenplayReportInputs(
-            paragraphs: context.paragraphs,
-            nonSpeakingCharacters: context.options.nonSpeakingCharacters,
-            tags: context.production.tags,
-            tagCategories: context.production.tagCategories
-        ))
+        let shown = table ?? ScreenplayReportTable(title: kind.title, headers: [], rows: [])
         SheetFrame(title: kind.title, width: 620, dismiss: dismiss) {
             ScrollView {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     GridRow {
-                        ForEach(table.headers, id: \.self) { Text($0).font(.caption.weight(.semibold)) }
+                        ForEach(shown.headers, id: \.self) { Text($0).interfaceFont(.caption.weight(.semibold)) }
                     }
                     Divider()
-                    ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+                    ForEach(Array(shown.rows.enumerated()), id: \.offset) { _, row in
                         GridRow {
                             ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                                 Text(cell).frame(maxWidth: 220, alignment: .leading).textSelection(.enabled)
@@ -639,18 +694,28 @@ private struct ScreenplayReportSheet: View {
             }
             .frame(height: 360)
             HStack {
-                Text("\(table.rows.count) 条").foregroundStyle(.secondary)
+                Text("\(shown.rows.count) 条").foregroundStyle(.secondary)
                 Spacer()
                 Button("导出 PDF…") {
                     let file = ManuscriptExport.plainFile(
                         projectTitle: context.session.project.title,
                         part: kind.title,
-                        markdown: table.markdown,
-                        lead: "由剧本工作室按当前正文生成。估算的页数和长度只供参考。"
+                        markdown: shown.markdown,
+                        lead: "由剧本工作室按当前正文生成。页数和场长按打印版分页计算，八分之一页为单位。"
                     )
                     _ = try? ManuscriptExport.promptAndWrite(file)
                 }
             }
+        }
+        .onAppear {
+            let usesPages = kind == .scenes || kind == .statistics
+            self.table = ScreenplayReports.table(kind, inputs: ScreenplayReportInputs(
+                paragraphs: context.paragraphs,
+                pagination: usesPages ? context.pagination : nil,
+                nonSpeakingCharacters: context.options.nonSpeakingCharacters,
+                tags: context.production.tags,
+                tagCategories: context.production.tagCategories
+            ))
         }
     }
 }
@@ -674,7 +739,7 @@ private struct ScreenplayFormatSheet: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(issue.message).foregroundStyle(.orange)
-                        Text(byIndex[issue.paragraphIndex]?.text ?? "").font(.caption).lineLimit(1)
+                        Text(byIndex[issue.paragraphIndex]?.text ?? "").interfaceFont(.caption).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -693,7 +758,7 @@ private struct ScreenplaySpellingSheet: View {
         let found = ScreenplaySpelling.misspellings(in: context.text)
         SheetFrame(title: "拼写检查", width: 420, dismiss: dismiss) {
             Text("只检查英文单词，中文不在检查范围内。")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             Text(found.isEmpty ? "没有发现拼写问题。" : "发现 \(found.count) 处可能的拼写问题。")
             List(Array(found.enumerated()), id: \.offset) { _, item in
                 Button(item.word) { context.select(item.range) }
@@ -708,16 +773,17 @@ private struct ScreenplayTargetLengthSheet: View {
     let context: ScreenplayToolContext
     let dismiss: () -> Void
     @State private var target = 120
+    @State private var pageCount: Int?
 
     var body: some View {
         let isShortDrama = context.session.project.projectFormat == .shortDrama
         SheetFrame(title: "目标长度", width: 380, dismiss: dismiss) {
             Stepper("目标页数：\(target)", value: $target, in: 1...400)
                 .disabled(isShortDrama)
-            Text("当前估算 \(String(format: "%.1f", ScreenplayTextMetrics.estimatedPages(context.paragraphs))) 页。")
+            Text(pageCount.map { "当前打印版 \($0) 页。" } ?? "正在排版…")
                 .foregroundStyle(.secondary)
             if isShortDrama {
-                Text("短剧按每集固定长度排版，不能修改。").font(.caption).foregroundStyle(.secondary)
+                Text("短剧按每集固定长度排版，不能修改。").interfaceFont(.caption).foregroundStyle(.secondary)
             }
             HStack {
                 Spacer()
@@ -728,7 +794,10 @@ private struct ScreenplayTargetLengthSheet: View {
                 .disabled(isShortDrama)
             }
         }
-        .onAppear { target = context.options.targetScriptLength }
+        .onAppear {
+            target = context.options.targetScriptLength
+            pageCount = context.pagination.pages.count
+        }
     }
 }
 
@@ -750,12 +819,12 @@ private struct ScreenplayNameDatabaseSheet: View {
         }
         SheetFrame(title: "中文人名库", width: 420, dismiss: dismiss) {
             TextField("搜索", text: $search)
-            Text("本剧人物").font(.caption).foregroundStyle(.secondary)
+            Text("本剧人物").interfaceFont(.caption).foregroundStyle(.secondary)
             List(filtered, id: \.self) { name in
                 Button(name) { insert(name) }.buttonStyle(.plain)
             }
             .frame(height: 140)
-            Text("常用名字建议（点击插入到光标处）").font(.caption).foregroundStyle(.secondary)
+            Text("常用名字建议（点击插入到光标处）").interfaceFont(.caption).foregroundStyle(.secondary)
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), alignment: .leading)], alignment: .leading) {
                     ForEach(suggestions, id: \.self) { name in
@@ -836,7 +905,7 @@ private struct ScreenplayNonSpeakingSheet: View {
     var body: some View {
         SheetFrame(title: "无对白人物", width: 380, dismiss: dismiss) {
             Text("只出场、不说话的人物。会出现在演员表和人物报告里。")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             List {
                 ForEach(names, id: \.self) { value in
                     HStack {
@@ -880,7 +949,7 @@ private struct ScreenplayDocumentLabelSheet: View {
     var body: some View {
         SheetFrame(title: "文档标签", width: 380, dismiss: dismiss) {
             TextField("例如：初稿、修订稿 A", text: $label)
-            Text("打印时写在页眉中间。").font(.caption).foregroundStyle(.secondary)
+            Text("打印时写在页眉中间。").interfaceFont(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("保存") {
@@ -1087,7 +1156,7 @@ private struct ScreenplaySaveVersionSheet: View {
         SheetFrame(title: "存为版本快照", width: 380, dismiss: dismiss) {
             TextField("版本名称", text: $title)
             Text("快照保存当前这一集的正文，之后可以在“稿件比较”里与它对照。")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("保存") {
@@ -1123,7 +1192,7 @@ private struct ScreenplayBreakdownSheet: View {
             if !character.isEmpty {
                 Text("\(character) 出现在 \(appearing.count) 场").foregroundStyle(.secondary)
                 List(appearing) { scene in
-                    Text(scene.hasHeading ? "第\(scene.number)场　\(scene.heading)" : "第\(scene.number)场")
+                    Text(scene.hasHeading ? "\(scene.title)　\(scene.heading)" : scene.title)
                 }
                 .frame(height: 220)
             }

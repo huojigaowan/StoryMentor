@@ -300,21 +300,6 @@ nonisolated enum SeriesPlanPolicy {
         return (try? store.read(kind.draftPath)) ?? ""
     }
 
-    /// Workspace notice only. A differing draft is not injected into generation or review.
-    static func pendingDraftNotice(_ store: LockedBundleStore) -> String {
-        var titles: [String] = []
-        for kind in [LockKind.characters, LockKind.outline] {
-            let draft = (try? store.read(kind.draftPath)) ?? ""
-            let locked = (try? store.read(kind.path)) ?? ""
-            guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !locked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  draft != locked else { continue }
-            titles.append(kind.title)
-        }
-        guard !titles.isEmpty else { return "" }
-        return titles.joined(separator: "、") + "有未锁定草稿。生成和审核只使用已锁版本，锁定后草稿才成为依据。"
-    }
-
     /// The locked block for one episode, from its heading through the line before the next episode heading.
     static func episodeSection(_ text: String, ordinal: Int) throws -> String {
         let regex = try NSRegularExpression(pattern: #"(?m)^\s*(?:#{1,6}\s*)?(?:\|\s*)?第\s*(\d+)\s*集.*$"#)

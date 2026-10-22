@@ -6,6 +6,7 @@ import SwiftUI
 /// text from outside (a kept trial, a restored version) never touches the
 /// 正文's, and it leaves the text alone while an input method is composing.
 struct MaterialTextView: NSViewRepresentable {
+    @Environment(\.interfaceTypography) private var typography
     @Binding var text: String
     var highlights: [NSRange] = []
     var isEditable = true
@@ -13,7 +14,7 @@ struct MaterialTextView: NSViewRepresentable {
     var onSelectionChange: (NSRange) -> Void = { _ in }
     var onFocusChange: (Bool) -> Void = { _ in }
 
-    static let font = NSFont.systemFont(ofSize: 14)
+    private var font: NSFont { typography.nativeFont(size: 14) }
 
     static var paragraphStyle: NSParagraphStyle {
         let style = NSMutableParagraphStyle()
@@ -21,8 +22,8 @@ struct MaterialTextView: NSViewRepresentable {
         return style
     }
 
-    static var baseAttributes: [NSAttributedString.Key: Any] {
-        [.font: font, .paragraphStyle: paragraphStyle, .foregroundColor: NSColor.textColor]
+    private var baseAttributes: [NSAttributedString.Key: Any] {
+        [.font: font, .paragraphStyle: Self.paragraphStyle, .foregroundColor: NSColor.textColor]
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -48,10 +49,11 @@ struct MaterialTextView: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.defaultParagraphStyle = Self.paragraphStyle
-        textView.typingAttributes = Self.baseAttributes
+        textView.typingAttributes = baseAttributes
         textView.setAccessibilityLabel(accessibilityLabel)
         textView.delegate = context.coordinator
         scrollView.documentView = textView
+        context.coordinator.applyTypography(to: textView)
         context.coordinator.replace(textView, with: text)
         textView.isEditable = isEditable
         context.coordinator.apply(highlights, to: textView)
@@ -62,9 +64,10 @@ struct MaterialTextView: NSViewRepresentable {
         guard let textView = scrollView.documentView as? MaterialPaperTextView else { return }
         context.coordinator.parent = self
         textView.onFocusChange = onFocusChange
-        if textView.isEditable != isEditable { textView.isEditable = isEditable }
+        if textView.isEditable != isEditable { context.coordinator.scheduleEditabilityChange(of: textView) }
         // Composing Chinese: the text on screen is not the author's yet.
         guard !textView.hasMarkedText() else { return }
+        context.coordinator.applyTypography(to: textView)
         if textView.string != text { context.coordinator.replace(textView, with: text) }
         context.coordinator.apply(highlights, to: textView)
     }
@@ -74,15 +77,44 @@ struct MaterialTextView: NSViewRepresentable {
         var parent: MaterialTextView
         private let undo = UndoManager()
         private var applied: [NSRange]?
+        private var appliedTypography: InterfaceTypography?
         private var selectionUpdate: Task<Void, Never>?
+        private var editabilityUpdate: Task<Void, Never>?
 
         init(_ parent: MaterialTextView) { self.parent = parent }
+
+        /// Switching editability retires the input context; the input method
+        /// can pump a nested run loop that re-enters SwiftUI's update, so the
+        /// switch waits for the update to return.
+        func scheduleEditabilityChange(of textView: NSTextView) {
+            guard editabilityUpdate == nil else { return }
+            editabilityUpdate = Task { @MainActor [weak self, weak textView] in
+                guard let self else { return }
+                self.editabilityUpdate = nil
+                guard let textView, textView.isEditable != self.parent.isEditable else { return }
+                textView.isEditable = self.parent.isEditable
+            }
+        }
+
+        /// A display preference must not replace characters, clear selection, or become an undo step.
+        func applyTypography(to textView: NSTextView) {
+            guard !textView.hasMarkedText(), appliedTypography != parent.typography else { return }
+            let selection = textView.selectedRanges
+            let undoEnabled = undo.isUndoRegistrationEnabled
+            if undoEnabled { undo.disableUndoRegistration() }
+            textView.textStorage?.addAttributes(parent.baseAttributes,
+                range: NSRange(location: 0, length: (textView.string as NSString).length))
+            textView.typingAttributes = parent.baseAttributes
+            textView.selectedRanges = selection
+            if undoEnabled { undo.enableUndoRegistration() }
+            appliedTypography = parent.typography
+        }
 
         func replace(_ textView: NSTextView, with text: String) {
             let selection = textView.selectedRange()
             textView.string = text
             let length = (text as NSString).length
-            textView.textStorage?.setAttributes(MaterialTextView.baseAttributes, range: NSRange(location: 0, length: length))
+            textView.textStorage?.setAttributes(parent.baseAttributes, range: NSRange(location: 0, length: length))
             textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
             // Steps recorded against the old text would land in the wrong places.
             undo.removeAllActions()
@@ -111,7 +143,8 @@ struct MaterialTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView, !textView.hasMarkedText() else { return }
-            textView.typingAttributes = MaterialTextView.baseAttributes
+            applyTypography(to: textView)
+            textView.typingAttributes = parent.baseAttributes
             parent.text = textView.string
         }
 

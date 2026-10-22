@@ -86,10 +86,6 @@ enum KeychainService {
         return APIKeyLoad(value: nil, fromKeychain: false)
     }
 
-    nonisolated static func readAPIKey() throws -> String? {
-        try loadAPIKey().value
-    }
-
     #if DEBUG
     /// Debug builds only. Release never compiles this path.
     nonisolated static func debugFallbackAPIKey(

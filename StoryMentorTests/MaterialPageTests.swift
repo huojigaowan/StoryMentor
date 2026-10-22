@@ -8,6 +8,26 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MaterialPageTests {
+    @Test func everyNewCategoryCanBeWrittenAndSavedAsAnOrdinaryMaterial() throws {
+        let rig = try PageRig()
+        defer { rig.cleanup() }
+        for pillar in StoryPillar.allCases {
+            let group = pillar.area.materialGroup
+            let id = try rig.addEntry(group.blankArea, title: group.title, body: "作者的故事决定：" + group.title)
+            let beat = try rig.beat(id)
+            #expect(!rig.controller.isReadOnly(beat))
+            #expect(beat.templateArea?.materialGroup == group)
+            #expect(beat.templateArea?.pillar == pillar)
+            rig.controller.checkpoint(id)
+            #expect(try rig.controller.history(of: beat).latest?.text == beat.body)
+        }
+        let secondPerson = try rig.addEntry(.characters, title: "配角林青", body: "她也有自己的目标。")
+        #expect(try rig.beat(secondPerson).title == "配角林青")
+        #expect(rig.controller.plan.beats.filter { $0.templateArea == .characters }.count == 2)
+        let saved = try SeriesStoryPlanStore.read(projectID: rig.project.id)
+        #expect(saved?.beats.count == 4)
+    }
+
     @Test func keepingATrialMakesAVersionAndTakingItBackRestoresTheOneBefore() async throws {
         let rig = try PageRig()
         defer { rig.cleanup() }
@@ -110,7 +130,7 @@ struct MaterialPageTests {
         defer { rig.cleanup() }
         let untouched = try rig.addEntry(.world, title: "时代与社会环境 1", body: WorkshopArea.world.template)
         let written = try rig.addEntry(.characters, title: "林乔",
-                                       body: WorkshopArea.characters.template.replacingOccurrences(of: "欲望与动机：", with: "欲望与动机：找回妹妹"))
+                                       body: WorkshopArea.characters.template.replacingOccurrences(of: "外在戏剧需求与动机：", with: "外在戏剧需求与动机：找回妹妹"))
         let olderStructure = try rig.addEntry(.structure, title: "结构", body:
             "采用的模型与适用理由（可自定义或不套模型）：\n知识库参考与适用范围：\n节拍顺序及对应事件、集数：\n关键转折与人物变化：\n缺失、重复或因果断点：\n偏离模型的创作决定：\n")
 
@@ -189,10 +209,14 @@ private final class PageRig {
     /// One round with the preview model, which answers without a connection.
     func runTrial(_ id: UUID, scope: MaterialTrialScope, instruction: String = "",
                   notes: [MaterialTrialNote] = []) async throws -> MaterialTrialSession {
-        CreativePreviewClient.isForcedForTesting = true
-        defer { CreativePreviewClient.isForcedForTesting = false }
+        let previewToken = CreativePreviewClient.beginTesting()
+        defer { CreativePreviewClient.endTesting(previewToken) }
         let settings = AISettingsStore(testConfiguration: AIConfiguration(apiKey: "test",
             baseURL: URL(string: "https://example.invalid")!, model: "test", thinkingEnabled: false))
+        // No request goes out without the 作品框架's 类型.
+        if try WorkFrameStore.read(store: store) == nil {
+            try WorkFrameStore.write(WorkFrame(genre: "现代都市悬疑"), store: store)
+        }
         controller.beginTrial(id, scope: scope, instruction: instruction, notes: notes, settings: settings)
         let trial = try #require(controller.trialSession(for: try beat(id)))
         for _ in 0..<100 where trial.isSending { try await Task.sleep(for: .milliseconds(50)) }

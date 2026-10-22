@@ -37,12 +37,12 @@ struct StoryMaterialTests {
         let dock = try #require(materials.first { $0.title == "旧码头" })
         #expect(dock.status == .current)
         #expect(dock.episode == nil)
-        #expect(dock.group == .world)
+        #expect(dock.group == .legacy)
         // A beat-board idea is brainstorming, not 资料. A typed entry without a card is.
         #expect(!materials.contains { $0.title == "未归类的灵感" })
         let typed = try #require(materials.first { $0.title == "雨夜渡口" })
         #expect(typed.status == .current)
-        #expect(typed.group == .world)
+        #expect(typed.group == .legacy)
         #expect(typed.kind == WorkshopArea.location.title)
         #expect(!materials.contains { $0.title == "旧怀表" })
         // 分集 entries bind only the episode they belong to.
@@ -139,8 +139,8 @@ struct StoryMaterialTests {
     @Test func everyStrokeCarriesTheShelfAndAnUnreadableShelfSendsNothing() async throws {
         let fixture = StoryMaterialFixture()
         defer { fixture.cleanup() }
-        CreativePreviewClient.isForcedForTesting = true
-        defer { CreativePreviewClient.isForcedForTesting = false }
+        let previewToken = CreativePreviewClient.beginTesting()
+        defer { CreativePreviewClient.endTesting(previewToken) }
         let workshop = try WorkshopSession(projectID: fixture.projectID, store: fixture.store)
         let character = try workshop.add(.characters)
         try workshop.edit(character, title: "沈清晏", text: "法医。不知道父亲还活着。")
@@ -162,7 +162,7 @@ struct StoryMaterialTests {
         session.followupDraft = "再冷一点"
         session.send(settings: fixture.settings())
         #expect(!session.isSending)
-        #expect(session.errorMessage.contains("资料页读取失败"))
+        #expect(session.errorMessage.contains("资料读取失败"))
     }
 
     @Test func anEpisodesTimelineGoesWithItInOrderAndTheBoardNeverDoes() throws {
@@ -273,8 +273,8 @@ struct StoryMaterialTests {
     @Test func everyStrokeCarriesItsEpisodesTimelineAsItIsNow() async throws {
         let fixture = StoryMaterialFixture()
         defer { fixture.cleanup() }
-        CreativePreviewClient.isForcedForTesting = true
-        defer { CreativePreviewClient.isForcedForTesting = false }
+        let previewToken = CreativePreviewClient.beginTesting()
+        defer { CreativePreviewClient.endTesting(previewToken) }
         var plan = ScreenplayStoryPlan()
         let beat = ScreenplayBeat(title: "她发现信", body: "信没寄出。")
         let other = ScreenplayBeat(title: "父亲回避", body: "第三集。")

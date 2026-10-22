@@ -25,7 +25,10 @@ enum ProjectDeliveryExport {
         var emptyEpisodeCount: Int { episodes.count - writtenEpisodeCount }
     }
 
-    static func snapshot(project: StoryProject, plan: ScreenplayStoryPlan, workshop: StoryWorkshop?) -> Snapshot {
+    /// `printSources`：每一集（按集的 ID）的元素指定、样式和文档选项，正文按它排打印版。
+    /// 缺的集用这部剧的默认版式。
+    static func snapshot(project: StoryProject, plan: ScreenplayStoryPlan, workshop: StoryWorkshop?,
+                         printSources: [UUID: ManuscriptExport.EpisodePrint] = [:]) -> Snapshot {
         let board = workshop.map { plan.mergingWorkshop($0) } ?? plan
         let cards = Dictionary(uniqueKeysWithValues: (workshop?.cards ?? []).map { ($0.id, $0) })
         func entry(_ beat: ScreenplayBeat) -> String {
@@ -80,38 +83,48 @@ enum ProjectDeliveryExport {
             } else {
                 text = episode?.bodyText ?? ""
             }
+            let fallback = ManuscriptExport.EpisodePrint(
+                document: ScreenplayStudioSession.documentOptions(data: Data(), format: project.projectFormat)
+            )
             return .init(ordinal: ordinal, title: episode?.title ?? "第\(ordinal)集",
                          status: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Snapshot.emptyStatus : "剧本页当前正文",
-                         text: text)
+                         text: text,
+                         print: episode.flatMap { printSources[$0.id] } ?? fallback)
         }
         return Snapshot(title: project.title, outline: outline.joined(separator: "\n\n"),
-                        synopsis: category([.synopsis]), characters: category([.characters, .relationships]),
+                        synopsis: category([.synopsis, .structure]),
+                        characters: category([.characters, .relationships, .conflict]),
                         board: fullBoard.joined(separator: "\n\n"), episodes: episodes,
                         names: Set(board.beats.filter { $0.templateArea == .characters }.map(\.title)),
                         actualCount: actualEpisodes.count, plannedCount: workshop?.spec.episodeCount)
     }
 
     /// `includeEmptyEpisodes` false drops episodes with no text, so a 2-episode project does not write 40 files.
-    static func files(_ snapshot: Snapshot, includeEmptyEpisodes: Bool = true) throws -> [ManuscriptExport.File] {
+    static func files(_ snapshot: Snapshot, includeEmptyEpisodes: Bool = true, watermark: String = "") throws -> [ManuscriptExport.File] {
+        let watermark = watermark.trimmingCharacters(in: .whitespacesAndNewlines)
         func section(_ part: String, _ text: String, _ lead: String, _ empty: String) -> ManuscriptExport.File {
             ManuscriptExport.plainFile(projectTitle: snapshot.title, part: part,
-                                      markdown: text.isEmpty ? empty : text, lead: lead)
+                                      markdown: text.isEmpty ? empty : text, lead: lead, watermark: watermark)
         }
         var files = [
             section("01-大纲", snapshot.outline, "来自大纲，按集排列；每集按泳道从上到下，泳道里按页码先后。", "尚未在大纲上安排卡片。"),
-            section("02-梗概", snapshot.synopsis, "来自节拍板的全剧梗概卡片，保留每一部分及确认状态。", "尚无全剧梗概。请在节拍板选择「模板 → 全剧梗概」撰写。"),
-            section("03-人设", snapshot.characters, "汇总节拍板所有人物与人物关系卡片；分开设计的部分逐项保留，未锁定内容仍标明状态。", "尚无人物卡片。请在节拍板用人物模板设计人设。")
+            section("02-梗概", snapshot.synopsis, "来自资料中的情节表与全剧梗概，逐项保留作者原文与状态。", "尚无情节资料。可在节拍板添加「情节」表。"),
+            section("03-人设", snapshot.characters, "汇总人物表，以及待整理里的人物关系与冲突设计，逐项保留作者原文与状态。", "尚无人物资料。可在节拍板添加「人物」表，一人一张。")
         ]
         let episodes = includeEmptyEpisodes ? snapshot.episodes : snapshot.episodes.filter { $0.status != Snapshot.emptyStatus }
         for episode in episodes {
-            files.append(ManuscriptExport.episodeSliceFile(projectTitle: snapshot.title, episode: episode, names: snapshot.names))
+            files.append(ManuscriptExport.episodeSliceFile(projectTitle: snapshot.title, episode: episode, names: snapshot.names, watermark: watermark))
         }
         files.append(section("05-节拍板资料", snapshot.board, "节拍板全部卡片按类型归类，保留自由卡片、设定与连线，供交付核对。", "节拍板为空。"))
         let combined = PDFDocument()
+        // 合订本的目录：每一份（大纲、梗概、人设、每一集、节拍板）一条，点一下跳到它的第一页。
+        let outline = PDFOutline()
+        var outlineEntries: [(title: String, page: Int)] = []
         for file in files {
             guard let document = PDFDocument(data: file.data), document.pageCount > 0 else {
                 throw WorkbenchError.message("PDF 生成失败：\(file.name)。未写入交付文件。")
             }
+            outlineEntries.append((file.outlineTitle ?? outlineTitle(file.name, project: snapshot.title), combined.pageCount))
             for index in 0..<document.pageCount {
                 guard let page = document.page(at: index)?.copy() as? PDFPage else {
                     throw WorkbenchError.message("无法合订 PDF：\(file.name)。")
@@ -119,11 +132,28 @@ enum ProjectDeliveryExport {
                 combined.insert(page, at: combined.pageCount)
             }
         }
+        for (offset, entry) in outlineEntries.enumerated() {
+            guard let page = combined.page(at: entry.page) else { continue }
+            let item = PDFOutline()
+            item.label = entry.title
+            item.destination = PDFDestination(page: page, at: CGPoint(x: 0, y: page.bounds(for: .mediaBox).maxY))
+            outline.insertChild(item, at: offset)
+        }
+        combined.outlineRoot = outline
         combined.documentAttributes = [PDFDocumentAttribute.titleAttribute: snapshot.title + " · 整剧交付", PDFDocumentAttribute.creatorAttribute: ProductIdentity.displayName]
         guard let data = combined.dataRepresentation() else { throw WorkbenchError.message("整剧合订 PDF 生成失败。") }
         let name = ManuscriptExport.filename(snapshot.title, "00-整剧合订")
-        files.insert(.init(name: name, data: data, watermark: "\(snapshot.title) · \(ProductIdentity.displayName)"), at: 0)
+        files.insert(.init(name: name, data: data, watermark: watermark), at: 0)
         return files
+    }
+
+    /// 文件名“片名-02-梗概.pdf”在目录里写成“梗概”。
+    private static func outlineTitle(_ fileName: String, project: String) -> String {
+        var name = (fileName as NSString).deletingPathExtension
+        if let range = name.range(of: #"-\d{2}-"#, options: [.regularExpression, .backwards]) {
+            name = String(name[range.upperBound...])
+        }
+        return name.isEmpty ? project : name
     }
 
     /// Stage a complete new folder so an unsuccessful export never replaces a previous delivery.
@@ -174,7 +204,7 @@ enum ProjectDeliveryExport {
         }
     }
 
-    static func promptAndWrite(_ snapshot: Snapshot) throws -> URL? {
+    static func promptAndWrite(_ snapshot: Snapshot, watermark: String = "") throws -> URL? {
         guard let includeEmpty = confirmManifest(snapshot) else { return nil }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -185,6 +215,6 @@ enum ProjectDeliveryExport {
         let written = includeEmpty ? snapshot.episodes.count : snapshot.writtenEpisodeCount
         panel.message = "新建交付文件夹，包含大纲、梗概、人设、\(written) 集正文、节拍板资料及整剧合订 PDF。未完成和未锁定内容会注明。"
         guard panel.runModal() == .OK, let parent = panel.url else { return nil }
-        return try write(files(snapshot, includeEmptyEpisodes: includeEmpty), projectTitle: snapshot.title, to: parent)
+        return try write(files(snapshot, includeEmptyEpisodes: includeEmpty, watermark: watermark), projectTitle: snapshot.title, to: parent)
     }
 }

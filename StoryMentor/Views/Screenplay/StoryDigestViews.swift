@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One open 正文整理 entry as the 资料 page lists it.
+/// One open 正文整理 entry as the 资料 panel lists it.
 nonisolated struct StoryDigestEntry: Identifiable, Equatable {
     nonisolated enum Kind: Equatable {
         case item(StoryDigestItem)
@@ -40,6 +40,12 @@ nonisolated struct StoryDigestEntry: Identifiable, Equatable {
         case .conflict(let conflict): conflict.quote
         }
     }
+
+    /// The table columns a suggestion fills or changes; empty for free text.
+    var fields: [StoryDigestField] {
+        if case .item(let item) = kind { return item.columns }
+        return []
+    }
 }
 
 /// Suggestions about something the 资料 does not have yet, gathered across
@@ -55,7 +61,7 @@ nonisolated struct StoryDigestCluster: Identifiable, Equatable {
     var isStale: Bool { entries.contains(where: \.isStale) }
 }
 
-/// 正文整理 as the 资料 page shows it: news about entries the author has,
+/// 正文整理 as the 节拍板 and its 资料 panel show it: news about entries the author has,
 /// clusters of things it does not have yet, and conflicts.
 nonisolated struct StoryDigestResolution: Equatable {
     var notesByEntry: [UUID: [StoryDigestEntry]] = [:]
@@ -88,9 +94,9 @@ nonisolated enum StoryDigestPresentation {
         let found = entries(digests, texts: texts, search: search)
         let materials = beats.filter { $0.templateArea != nil }
         let ids = Set(materials.map(\.id))
-        var byName: [String: [UUID]] = [:]
+        var byName: [String: [ScreenplayBeat]] = [:]
         for beat in materials {
-            byName["\(ScreenplayPlanningDirectoryPolicy.group(of: beat).rawValue)|\(normalized(beat.title))", default: []].append(beat.id)
+            byName[normalized(beat.title), default: []].append(beat)
         }
         var resolution = StoryDigestResolution(conflicts: found.conflicts)
         var clusters: [String: [StoryDigestEntry]] = [:]
@@ -102,10 +108,19 @@ nonisolated enum StoryDigestPresentation {
                     resolution.notesByEntry[target, default: []].append(entry)
                     continue
                 }
+                // 主题 and 情节 are one table each: news for it, whatever the title.
+                if let pillar = group.pillar, pillar.isSingle,
+                   let only = materials.first(where: { $0.templateArea?.pillar == pillar }) {
+                    resolution.notesByEntry[only.id, default: []].append(entry)
+                    continue
+                }
                 let name = normalized(item.title)
                 let key = "\(group.rawValue)|\(name)"
-                if !ambiguousTitles.contains(name), let match = byName[key], match.count == 1 {
-                    resolution.notesByEntry[match[0], default: []].append(entry)
+                let matches = (byName[name] ?? []).filter {
+                    item.group.canRegroup(to: $0.templateArea?.formerShelf ?? .plot)
+                }
+                if !ambiguousTitles.contains(name), matches.count == 1 {
+                    resolution.notesByEntry[matches[0].id, default: []].append(entry)
                     continue
                 }
                 if clusters[key] == nil { order.append(key) }
@@ -114,8 +129,8 @@ nonisolated enum StoryDigestPresentation {
         }
         for key in order {
             guard let members = clusters[key], case .item(let first) = members[0].kind else { continue }
-            resolution.newByGroup[first.group, default: []]
-                .append(StoryDigestCluster(group: first.group, title: first.title, entries: members))
+            resolution.newByGroup[first.group.canonical, default: []]
+                .append(StoryDigestCluster(group: first.group.canonical, title: first.title, entries: members))
         }
         return resolution
     }
@@ -133,12 +148,15 @@ nonisolated enum StoryDigestPresentation {
         var conflicts: [StoryDigestEntry] = []
         for digest in digests.sorted(by: { $0.episodeOrdinal < $1.episodeOrdinal }) {
             // An episode that no longer exists has nothing current to compare with.
-            guard let text = texts[digest.id] else { continue }
-            let stale = !digest.isCurrent(for: text)
+            // 整理全剧 read the whole story at one moment; it is never shown as stale.
+            let stale: Bool
+            if digest.isWholeStory { stale = false }
+            else if let text = texts[digest.id] { stale = !digest.isCurrent(for: text) }
+            else { continue }
             for item in digest.items where item.isOpen {
                 let entry = StoryDigestEntry(kind: .item(item), episodeID: digest.id,
                                              episodeLabel: digest.label, isStale: stale)
-                if matches(entry) { items[item.group, default: []].append(entry) }
+                if matches(entry) { items[item.group.canonical, default: []].append(entry) }
             }
             for conflict in digest.conflicts where !conflict.dismissed {
                 let entry = StoryDigestEntry(kind: .conflict(conflict), episodeID: digest.id,
@@ -157,6 +175,10 @@ struct StoryDigestMenu: View {
     let projectID: UUID
     let canRunNow: Bool
     let runNow: () -> Void
+    let runWholeStory: () -> Void
+    /// Opens what 正文整理 found that no 资料 card has yet, and its conflicts.
+    var review: (() -> Void)?
+    var pending = 0
 
     private var isRunning: Bool { coordinator.runningProjectID == projectID }
     private var failed: Bool { coordinator.failedByProject[projectID] == true }
@@ -166,21 +188,32 @@ struct StoryDigestMenu: View {
         Menu {
             Text(statusText)
             Divider()
+            if let review {
+                Button(pending > 0 ? "查看整理结果（\(pending)）" : "查看整理结果", action: review)
+                    .help("正文整理找到、资料里还没有的人物和内容，以及与资料不一致的原句")
+                Divider()
+            }
             Toggle("自动整理改过的集", isOn: $coordinator.isAutomatic)
             Button("现在整理本集", action: runNow)
                 .disabled(!canRunNow || coordinator.runningEpisodeID != nil)
+            Button("整理全剧到三张表", action: runWholeStory)
+                .disabled(coordinator.runningEpisodeID != nil)
+                .help("把各集正文（正文还空着时用导入的原稿）从头到尾按主题、人物、情节三张表整理一遍；结果先作为每张表的新信息，由你决定是否放进表格。长剧本会分段读，每段一次模型请求。")
         } label: {
             HStack(spacing: 4) {
                 if isRunning { ProgressView().controlSize(.mini) }
-                Text("正文整理")
+                Label("正文整理", systemImage: "text.badge.plus")
+                    .labelStyle(.iconOnly)
+                if pending > 0 { Text("\(pending)").monospacedDigit() }
                 if failed { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange) }
             }
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .font(.caption)
-        .help("从写好的正文里整理出人物、设定和每集梗概。已有的资料会收到“新信息”，由你决定是否整合进去。自动整理只处理你改过的集（离开那一集，或停笔 3 分钟后）；每次整理是一次模型请求。")
+        .interfaceFont(.caption)
+        .help("正文整理：按主题、人物、情节三张表，从写好的正文里整理出每一栏的内容，并说明哪一栏变了、依据正文哪里。已有的表会收到“新信息”，由你决定是否放进表格。自动整理只处理你改过的集（离开那一集，或停笔 3 分钟后）；每次整理是一次模型请求。")
         .accessibilityLabel("正文整理")
+        .accessibilityValue(isRunning ? "正在整理" : statusText)
     }
 
     private var statusText: String {
@@ -201,12 +234,12 @@ struct StoryDigestClusterDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 9) {
-                Text(cluster.title).font(.title3.weight(.semibold)).lineLimit(3).textSelection(.enabled)
+                Text(cluster.title).interfaceFont(.title3.weight(.semibold)).lineLimit(3).textSelection(.enabled)
                 HStack(spacing: 8) {
                     Text("\(cluster.group.title) · 来自\(cluster.episodeLabels)的正文整理")
                     if cluster.isStale { Text("· 正文已改，待重新整理").foregroundStyle(.orange) }
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             }
             .padding(16)
             HStack(spacing: 8) {
@@ -226,24 +259,28 @@ struct StoryDigestClusterDetail: View {
                     ForEach(cluster.entries) { entry in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(entry.episodeLabel + (entry.isStale ? " · 正文已改" : ""))
-                                .font(.caption.weight(.medium))
+                                .interfaceFont(.caption.weight(.medium))
                                 .foregroundStyle(entry.isStale ? Color.orange : Color.secondary)
                             // 事实有正文原句作依据；推断没有，只是 AI 的归纳。
                             Text(entry.quote == nil ? "推断 · 没有正文原句" : "事实 · 有正文原句")
-                                .font(.caption2.weight(.medium))
+                                .interfaceFont(.caption2.weight(.medium))
                                 .foregroundStyle(entry.quote == nil ? Color.orange : Color.secondary)
-                            Text(verbatim: entry.text).font(.system(size: 14)).lineSpacing(5).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            if let quote = entry.quote {
-                                Text(verbatim: quote).font(.system(size: 13)).textSelection(.enabled)
-                                    .padding(10)
+                            if entry.fields.isEmpty {
+                                Text(verbatim: entry.text).interfaceFont(.system(size: 14)).lineSpacing(5).textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                                if let quote = entry.quote {
+                                    Text(verbatim: quote).interfaceFont(.system(size: 13)).textSelection(.enabled)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                                }
+                            } else {
+                                StoryDigestFieldList(fields: entry.fields)
                             }
                         }
                     }
-                    Text("这是 AI 对正文的整理，不是你的设定。新建之前不会进入资料。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text("这是 AI 对正文的整理，不是你的设定。新建之前不会进入资料；新建后按栏目放进表格。")
+                        .interfaceFont(.caption).foregroundStyle(.secondary)
                 }
                 .padding(18)
             }
@@ -261,13 +298,13 @@ struct StoryDigestConflictDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 9) {
-                Text(entry.title).font(.title3.weight(.semibold)).lineLimit(3).textSelection(.enabled)
+                Text(entry.title).interfaceFont(.title3.weight(.semibold)).lineLimit(3).textSelection(.enabled)
                 HStack(spacing: 8) {
                     Label("与资料不一致 · \(entry.episodeLabel)", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.red)
                     if entry.isStale { Text("· 正文已改，待重新整理").foregroundStyle(.orange) }
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             }
             .padding(16)
             HStack(spacing: 8) {
@@ -283,26 +320,50 @@ struct StoryDigestConflictDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(entry.quote == nil ? "推断 · 没有正文原句" : "事实 · 有正文原句")
-                        .font(.caption.weight(.medium))
+                        .interfaceFont(.caption.weight(.medium))
                         .foregroundStyle(entry.quote == nil ? Color.orange : Color.secondary)
-                    Text(verbatim: entry.text).font(.system(size: 14)).lineSpacing(5).textSelection(.enabled)
+                    Text(verbatim: entry.text).interfaceFont(.system(size: 14)).lineSpacing(5).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let quote = entry.quote {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("正文原句").font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: quote).font(.system(size: 13)).textSelection(.enabled)
+                            Text("正文原句").interfaceFont(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: quote).interfaceFont(.system(size: 13)).textSelection(.enabled)
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
                     Text("改正文、改资料，或者忽略，由你决定。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .interfaceFont(.caption).foregroundStyle(.secondary)
                 }
                 .padding(18)
             }
         }
         .accessibilityIdentifier("screenplay.planning-digest-detail")
+    }
+}
+
+/// The columns a suggestion fills: each one's new content, what changed,
+/// and the line of the text it rests on.
+struct StoryDigestFieldList: View {
+    let fields: [StoryDigestField]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(fields, id: \.label) { field in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(field.label).interfaceFont(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(verbatim: field.value).interfaceFont(.callout).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !field.reason.isEmpty {
+                        Text(verbatim: field.reason).interfaceFont(.caption).foregroundStyle(.tint).textSelection(.enabled)
+                    }
+                    if let quote = field.quote {
+                        Text(verbatim: "“\(quote)”").interfaceFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -320,7 +381,7 @@ struct StoryDigestRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).lineLimit(1)
                 Text(detail + (isStale ? " · 正文已改" : " · 正文整理"))
-                    .font(.caption).foregroundStyle(isStale ? Color.orange : Color.secondary).lineLimit(1)
+                    .interfaceFont(.caption).foregroundStyle(isStale ? Color.orange : Color.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
         }

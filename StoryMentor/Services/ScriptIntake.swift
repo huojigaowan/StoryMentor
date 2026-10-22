@@ -33,6 +33,15 @@ enum ScriptIntake {
         var scenes: [SceneSlice]
     }
 
+    /// Keep the typed interchange result until the author chooses whether to
+    /// open the document or merely extract reference text from it.
+    struct ImportedSource {
+        let fileName: String
+        let text: String
+        let finalDraft: FinalDraftImportResult?
+        let originalData: Data?
+    }
+
     struct Elements: Codable, Equatable, Sendable {
         var logline: String
         var synopsis: String
@@ -73,6 +82,79 @@ enum ScriptIntake {
         try LogicAuditService.importText(url, characterLimit: characterLimit)
     }
 
+    static func readSource(url: URL) throws -> ImportedSource {
+        guard url.pathExtension.lowercased() == "fdx" else {
+            return ImportedSource(fileName: url.lastPathComponent, text: try read(url: url),
+                                  finalDraft: nil, originalData: nil)
+        }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        let document = try FinalDraftXMLImporter.parse(data: data)
+        guard document.fountainText.count <= characterLimit else {
+            throw WorkbenchError.message("文稿超过 \(characterLimit) 字，请先拆开再导入。")
+        }
+        return ImportedSource(fileName: url.lastPathComponent, text: document.fountainText,
+                              finalDraft: document, originalData: data)
+    }
+
+    /// An FDX is one document. Do not split it at textual episode headings:
+    /// paragraph assignments and production ranges belong to this exact body.
+    @discardableResult
+    static func importFinalDraft(_ source: ImportedSource, project: StoryProject,
+                                 context: ModelContext, store: LockedBundleStore) throws -> Bool {
+        guard let imported = source.finalDraft, textIsEmpty(project) else { return false }
+        if let bytes = source.originalData {
+            let url = try store.url("research/source-original.fdx")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: url, options: .atomic)
+        }
+        try store.write(source.text, to: "research/source-original.md")
+        try store.write(source.text, to: "research/source.md")
+        try store.write(source.fileName, to: "research/source-name.txt")
+        try store.write(imported.lossReport.detailLines.joined(separator: "\n"), to: "research/fdx-import-report.txt")
+        try ProjectPersistenceStore.transaction(in: context) {
+            _ = StoryEpisodeStore.ensureLegacyEpisode(project: project, in: context)
+            guard let episode = project.currentEpisode else { throw WorkbenchError.message("未能建立导入文稿。") }
+            let state = try ProjectPersistenceStore.screenplayState(for: project, in: context)
+            // Finish old default migrations before assigning external paper and
+            // element settings. Opening a Letter document must keep Letter.
+            state.migrateLegacyElementStyleDefaultsIfNeeded()
+            project.screenplayText = imported.fountainText
+            episode.bodyText = imported.fountainText
+            episode.sourceFileName = source.fileName
+            episode.sourceFormat = .fdx
+            episode.importLoss = imported.lossReport
+            state.documentElementAssignments = imported.paragraphAssignments
+            if !imported.elementStyles.isEmpty { state.elementStyles = imported.elementStyles }
+            var options = imported.documentOptions
+            options.projectFormat = project.projectFormat
+            if !imported.titlePageText.isEmpty {
+                options.titlePageText = imported.titlePageText
+                options.titlePageEnabled = true
+            }
+            state.documentOptionsData = try JSONEncoder().encode(options)
+            let overrides = ScreenplayScenes.headingOverrides(assignments: state.documentElementAssignments,
+                                                              styles: state.elementStyles)
+            let scenes = FountainParser.scenes(in: imported.fountainText, overrides: overrides)
+            let records = state.reconcileScenes(scenes)
+            let headings = FountainParser.paragraphs(in: imported.fountainText).filter { !$0.trimmedText.isEmpty }
+            var production = imported.productionOptions ?? .standard
+            production.sceneNumbers = [:]
+            for (paragraphOffset, number) in imported.sceneNumbers where headings.indices.contains(paragraphOffset) {
+                let line = headings[paragraphOffset].index
+                if let scene = scenes.firstIndex(where: { $0.startLine == line }), records.indices.contains(scene) {
+                    production.sceneNumbers[records[scene].id.uuidString] = number
+                }
+            }
+            state.productionOptionsData = try JSONEncoder().encode(production)
+            project.touch()
+            try context.save()
+        }
+        ScreenplayEditorSync.noteEpisodeSplit(projectID: project.id, text: project.screenplayText, resetAssignments: false)
+        return true
+    }
+
     /// Imported drafts often mark action with triangles and other symbols.
     /// Those are not punctuation, and they confuse element formatting.
     /// Brackets and real punctuation stay.
@@ -92,11 +174,10 @@ enum ScriptIntake {
             .joined(separator: "\n")
     }
 
-    static func analyze(fileName: String, text: String) -> Document {
-        let normalized = cleaningImportedSymbols(
-            text.replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
-        )
+    static func analyze(fileName: String, text: String, cleaningSymbols: Bool = false) -> Document {
+        let lineNormalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let normalized = cleaningSymbols ? cleaningImportedSymbols(lineNormalized) : lineNormalized
         let sourceParts = EpisodeMarkerSplitter.split(normalized)
         let parts: [EpisodeMarkerPart]
         if let sourceParts {
@@ -107,7 +188,7 @@ enum ScriptIntake {
             let single = EpisodeMarkerPart(
                 ordinal: 1, title: "第1集", body: normalized, sourceFileName: "第01集.fountain"
             )
-            parts = [EpisodeMarkerSplitter.renumber(single, ordinal: 1)]
+            parts = [cleaningSymbols ? EpisodeMarkerSplitter.renumber(single, ordinal: 1) : single]
         }
         var scenes: [SceneSlice] = []
         for part in parts {
@@ -214,7 +295,8 @@ enum ScriptIntake {
         client: (any StoryAICompleting)? = nil,
         store override: LockedBundleStore? = nil
     ) async throws -> Result {
-        let text = try read(url: url)
+        let source = try readSource(url: url)
+        let text = source.text
         let document = analyze(fileName: url.lastPathComponent, text: text)
         var elements = offlineElements(document)
         var usedAPI = false
@@ -238,7 +320,7 @@ enum ScriptIntake {
         }
         return try await apply(
             document: document, elements: elements, usedAPI: usedAPI, note: note,
-            project: project, context: context, store: store
+            project: project, context: context, store: store, originalSource: source
         )
     }
 
@@ -249,7 +331,8 @@ enum ScriptIntake {
         note: String = "",
         project: StoryProject,
         context: ModelContext,
-        store override: LockedBundleStore? = nil
+        store override: LockedBundleStore? = nil,
+        originalSource: ImportedSource? = nil
     ) async throws -> Result {
         let store = try override ?? LockedBundleStore.project(project.id)
         try keepSource(document, store: store)
@@ -258,7 +341,13 @@ enum ScriptIntake {
         try store.write(String(decoding: encoder.encode(elements), as: UTF8.self), to: elementsPath)
         let wroteCharacters = try writeDraft(.characters, text: elements.charactersMarkdown, store: store)
         let wroteOutline = try writeDraft(.outline, text: elements.outlineMarkdown, store: store)
-        let wroteBodies = try fillEmptyText(document.parts, project: project, context: context)
+        let wroteBodies: Bool
+        if let originalSource, originalSource.finalDraft != nil {
+            wroteBodies = try importFinalDraft(originalSource, project: project, context: context, store: store)
+        } else {
+            wroteBodies = try fillEmptyText(document.parts, project: project, context: context,
+                                            sourceFormat: .plainText, sourceFileName: document.fileName)
+        }
         var lines = [
             "已读入 \(document.fileName)。",
             "\(document.parts.count) 集，\(document.scenes.count) 场。",
@@ -306,18 +395,15 @@ enum ScriptIntake {
 
     /// Puts the episodes into 正文 when it has no text at all; otherwise
     /// leaves it alone and returns false.
-    static func fillEmptyText(_ parts: [EpisodeMarkerPart], project: StoryProject, context: ModelContext) throws -> Bool {
-        guard try writeBodiesIfEmpty(parts, project: project, context: context) else { return false }
+    static func fillEmptyText(_ parts: [EpisodeMarkerPart], project: StoryProject, context: ModelContext,
+                              sourceFormat: EpisodeScriptFormat = .fountain, sourceFileName: String = "") throws -> Bool {
+        guard try writeBodiesIfEmpty(parts, project: project, context: context,
+                                    sourceFormat: sourceFormat, sourceFileName: sourceFileName) else { return false }
         // The AppKit editor owns a live text buffer separate from SwiftData.
         // Replace it immediately after an empty-project import so a later
         // flush cannot write the pre-import buffer back over episode one.
         ScreenplayEditorSync.noteEpisodeSplit(projectID: project.id, text: project.screenplayText)
         return true
-    }
-
-    static func savedStatus(projectID: UUID) -> String {
-        guard let store = try? LockedBundleStore.project(projectID) else { return "" }
-        return (try? store.read(statusPath)) ?? ""
     }
 
     private static func writeDraft(_ kind: LockKind, text: String, store: LockedBundleStore) throws -> Bool {
@@ -332,10 +418,11 @@ enum ScriptIntake {
         return true
     }
 
-    private static func writeBodiesIfEmpty(_ parts: [EpisodeMarkerPart], project: StoryProject, context: ModelContext) throws -> Bool {
+    private static func writeBodiesIfEmpty(_ parts: [EpisodeMarkerPart], project: StoryProject, context: ModelContext,
+                                          sourceFormat: EpisodeScriptFormat, sourceFileName: String) throws -> Bool {
         guard textIsEmpty(project) else { return false }
         if parts.count >= 2 {
-            _ = try StoryEpisodeStore.applySplitEpisodes(project: project, parts: parts, in: context)
+            _ = try StoryEpisodeStore.applySplitEpisodes(project: project, parts: parts, in: context, sourceFormat: sourceFormat)
             return true
         }
         guard let only = parts.first else { return false }
@@ -343,6 +430,8 @@ enum ScriptIntake {
         project.screenplayText = only.body
         project.currentEpisode?.bodyText = only.body
         project.currentEpisode?.title = only.title
+        project.currentEpisode?.sourceFormat = sourceFormat
+        project.currentEpisode?.sourceFileName = sourceFileName
         project.touch()
         try context.save()
         return true

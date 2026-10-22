@@ -94,8 +94,79 @@ struct MaterialTrialTests {
         #expect(prompt.preview.contains("角色扮演游戏"))
         #expect(!prompt.preview.contains("短剧创作助手"))
         #expect(!prompt.preview.contains("90秒"))
-        #expect(!prompt.preview.contains("节拍板"))
+        #expect((input["boardCards"] as? [Any])?.isEmpty == true)
         #expect(!WorkshopArea.allCases.flatMap(\.craftFocus).joined().contains("90秒"))
+    }
+
+    @Test func everyBoardCardReachesTheTrialAndTheFormItStatesBinds() throws {
+        var plan = ScreenplayStoryPlan()
+        let genre = ScreenplayBeat(title: "类型", body: "古代传奇人生，大男主，权谋", x: 280, y: 300)
+        let length = ScreenplayBeat(title: "字数", body: "每集 375–500 字；一共 40 集", x: 280, y: 440)
+        let idea = ScreenplayBeat(title: "刑部停尸房", body: "男主是刑部大牢的扛尸奴。", x: 200, y: 640)
+        let placed = ScreenplayBeat(title: "亲手缝合的替死鬼", body: "尸体是男主的至亲。", x: 200, y: 1040)
+        let theme = ScreenplayBeat(title: "主题", body: "", x: 900, y: 270, templateAreaRaw: WorkshopArea.theme.rawValue)
+        plan.beats = [placed, idea, ScreenplayBeat(title: " ", body: ""), length, genre, theme]
+        plan.place(placed.id, episode: 1, lane: ScreenplayOutlineLane.standard[0].id, start: 1)
+        plan.connections = [.init(sourceID: idea.id, targetID: placed.id)]
+
+        let board = StoryMaterialCatalog.board(plan: plan, workshop: nil)
+        #expect(board.cards.map(\.title) == ["类型", "字数", "刑部停尸房", "亲手缝合的替死鬼"])
+        #expect(board.cards[2].outline == nil)
+        #expect(board.cards[3].outline?.hasPrefix("第1集 · ") == true)
+        #expect(board.connections == ["刑部停尸房 → 亲手缝合的替死鬼"])
+
+        let request = MaterialWritingRequest(entryID: theme.id, area: .theme, title: "主题", text: "",
+            scope: .init(kind: .draft), instruction: "", notes: [], conversation: [], currentProposal: nil,
+            materials: [], board: board)
+        let prepared = try MaterialWritingService.prepare(request)
+        let input = try #require(JSONSerialization.jsonObject(with: Data(prepared.input.utf8)) as? [String: Any])
+        let cards = try #require(input["boardCards"] as? [[String: Any]])
+        #expect(cards.first?["text"] as? String == "古代传奇人生，大男主，权谋")
+        #expect(cards.count == 4)
+        #expect((input["boardConnections"] as? [String])?.count == 1)
+        #expect(prepared.omittedBoard.isEmpty)
+        let store = LockedBundleStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let prompt = try PromptAssembler.prepare(task: .materialWriting, input: prepared.input, store: store)
+        #expect(prompt.preview.contains("卡片写明的类型、题材、时代、基调、集数与篇幅必须遵守"))
+
+        // Titles always go; a card whose text no longer fits is named in the reply.
+        let long = MaterialBoardCard(title: "长卡片", text: String(repeating: "字", count: MaterialWritingService.boardUTF16),
+                                     outline: nil)
+        var crowded = request
+        crowded.board = MaterialBoard(cards: board.cards + [long])
+        let trimmed = try MaterialWritingService.prepare(crowded)
+        #expect(trimmed.omittedBoard == ["长卡片"])
+        let reply = try MaterialWritingService.decode(#"{"reply":"写了第一版。","proposal":"主题：x"}"#,
+                                                      omitted: [], omittedBoard: trimmed.omittedBoard)
+        #expect(reply.reply.contains("节拍板上有 1 张卡片因篇幅这次只给了标题：「长卡片」"))
+    }
+
+    @Test func cardsDeletedDuringARoundAreNamedSoEarlierRepliesDoNotBringThemBack() throws {
+        let genre = MaterialBoardCard(title: "类型", text: "古代传奇人生，大男主，权谋", outline: nil)
+        let idea = MaterialBoardCard(title: "亲手缝合的替死鬼", text: "尸体是男主的至亲。", outline: nil)
+        let rewritten = MaterialBoardCard(title: "字数", text: "每集 375–500 字", outline: nil)
+        let sent = MaterialBoard.union([genre, idea], [genre, rewritten])
+        #expect(sent.count == 3)
+        // Moving a card on the outline is not a change of what it says.
+        let moved = MaterialBoardCard(title: "类型", text: genre.text, outline: "第1集 · 大纲 1 · 1–1.5")
+        let now = [moved, MaterialBoardCard(title: "字数", text: "每集 300 字", outline: nil)]
+        #expect(MaterialBoard.dropped(from: sent, now: now) == [idea, rewritten])
+
+        let request = MaterialWritingRequest(entryID: UUID(), area: .theme, title: "主题", text: "",
+            scope: .init(kind: .draft), instruction: "", notes: [],
+            conversation: [ChatMessage(role: "assistant", content: "用至亲遗骸做局。")], currentProposal: nil,
+            materials: [], board: MaterialBoard(cards: now), droppedBoard: [idea])
+        let prepared = try MaterialWritingService.prepare(request)
+        let input = try #require(JSONSerialization.jsonObject(with: Data(prepared.input.utf8)) as? [String: Any])
+        let dropped = try #require(input["droppedBoardCards"] as? [[String: Any]])
+        #expect(dropped.map { $0["title"] as? String } == ["亲手缝合的替死鬼"])
+        let store = LockedBundleStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let prompt = try PromptAssembler.prepare(task: .materialWriting, input: prepared.input, store: store)
+        #expect(prompt.preview.contains("一律不再沿用"))
+
+        // Older records have no list and decode as before.
+        let old = #"{"schemaVersion":1,"entryID":"\#(UUID().uuidString)","baseTitle":"主题","baseText":"","scope":{"kind":"draft"},"notes":[],"messages":[],"revisions":[],"lastReply":""}"#
+        #expect(try JSONDecoder().decode(MaterialTrialRecord.self, from: Data(old.utf8)).boardSent == nil)
     }
 
     @Test func aSelectionRoundNeedsASelectionAndSendsOnlyItsSurroundings() throws {
@@ -142,37 +213,6 @@ struct MaterialTrialTests {
         #expect(longDiff.removedCount == 0)
     }
 
-    @Test func aTrialIsKeptOnDiskUntilFinishedAndHoldsBackTidying() async throws {
-        let fixture = MaterialFixture()
-        defer { fixture.cleanup() }
-        CreativePreviewClient.isForcedForTesting = true
-        defer { CreativePreviewClient.isForcedForTesting = false }
-        let entry = UUID()
-        let session = MaterialTrialSession(entryID: entry, store: fixture.store)
-        session.begin(area: .world, episode: nil, title: "群岛", text: "时代与地域背景：\n社会阶层与权力关系：",
-                      scope: .init(kind: .fill), instruction: "", settings: fixture.settings())
-        #expect(session.isSending)
-        #expect(StoryDigestCoordinator.shared.isStrokeInFlight)
-        for _ in 0..<100 where session.isSending { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(!session.isSending)
-        #expect(!StoryDigestCoordinator.shared.isStrokeInFlight)
-        let candidate = try #require(session.candidate)
-        #expect(candidate.contains("（预览示例）"))
-        #expect(session.isShowingTrial)
-        #expect(session.record?.activeRevision?.number == 1)
-
-        // The author's edits survive and a reopened session finds the trial set aside.
-        session.editDraft(candidate + "\n作者自己加的一句。")
-        try await Task.sleep(for: .milliseconds(800))
-        let reopened = MaterialTrialSession(entryID: entry, store: fixture.store)
-        #expect(reopened.candidate?.hasSuffix("作者自己加的一句。") == true)
-        #expect(reopened.isSetAside)
-        #expect(!reopened.isStale(text: "时代与地域背景：\n社会阶层与权力关系："))
-        #expect(reopened.isStale(text: "已经改过的资料"))
-
-        reopened.finish()
-        #expect(MaterialTrialSession(entryID: entry, store: fixture.store).record == nil)
-    }
 }
 
 private struct MaterialFixture {

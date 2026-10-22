@@ -135,6 +135,7 @@ struct ScreenplayElementStyleDefinition: Codable, Hashable, Identifiable {
     var shortcutUsesControl: Bool
     var shortcutUsesOption: Bool
     var shortcutUsesShift: Bool
+    var customColorHex: String? = nil
 
     init(
         id: String,
@@ -158,7 +159,8 @@ struct ScreenplayElementStyleDefinition: Codable, Hashable, Identifiable {
         shortcutUsesCommand: Bool = true,
         shortcutUsesControl: Bool = false,
         shortcutUsesOption: Bool = false,
-        shortcutUsesShift: Bool = false
+        shortcutUsesShift: Bool = false,
+        customColorHex: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -182,6 +184,7 @@ struct ScreenplayElementStyleDefinition: Codable, Hashable, Identifiable {
         self.shortcutUsesControl = shortcutUsesControl
         self.shortcutUsesOption = shortcutUsesOption
         self.shortcutUsesShift = shortcutUsesShift
+        self.customColorHex = customColorHex
     }
 
     var baseType: FountainElementType {
@@ -219,6 +222,7 @@ struct ScreenplayElementStyleDefinition: Codable, Hashable, Identifiable {
             && fontStyle == other.fontStyle
             && isUppercase == other.isUppercase
             && alignment == other.alignment
+            && customColorHex == other.customColorHex
     }
 
     mutating func applyTextFormatting(
@@ -229,6 +233,7 @@ struct ScreenplayElementStyleDefinition: Codable, Hashable, Identifiable {
         fontStyle = other.fontStyle
         isUppercase = other.isUppercase
         alignment = other.alignment
+        customColorHex = other.customColorHex
     }
 
     /// A persisted custom style may temporarily have an empty editable name.
@@ -869,6 +874,11 @@ enum ScreenplayParagraphAssignmentReconciler {
             if let assignment = match(paragraph, excluding: used) {
                 return assignment.elementStyleID
             }
+            if paragraph.inferredType == .sceneHeading
+                || paragraph.inferredType == .transition
+                || paragraph.inferredType == .shot {
+                return nil
+            }
             return attributedStyleID.flatMap {
                 validStyleIDs.contains($0) ? $0 : nil
             }
@@ -884,7 +894,7 @@ enum ScreenplayParagraphAssignmentReconciler {
             }
             if let positional = byIndex[paragraph.index]?.first(where: {
                 !used.contains($0.id)
-                    && ($0.textFingerprint.isEmpty || $0.textFingerprint == paragraphFingerprint)
+                    && $0.textFingerprint == paragraphFingerprint
             }) {
                 return positional
             }

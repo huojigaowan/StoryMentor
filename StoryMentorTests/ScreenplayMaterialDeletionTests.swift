@@ -9,6 +9,21 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct ScreenplayMaterialDeletionTests {
+    @Test func materialReferencesReturnWithDeletionUndo() throws {
+        let rig = try Rig()
+        defer { rig.cleanup() }
+        let first = try rig.addEntry(title: "林舟", body: "哥哥。")
+        let second = try rig.addEntry(title: "林叶", body: "妹妹。")
+        rig.controller.change { $0.addReference(first, to: second, kind: .reference) }
+        let saved = rig.controller.plan.materialReferences
+        rig.controller.deleteBeat(first)
+        #expect(rig.controller.plan.materialReferences.isEmpty)
+        rig.controller.undo()
+        #expect(rig.controller.plan.materialReferences == saved)
+        rig.controller.redo()
+        #expect(rig.controller.plan.materialReferences.isEmpty)
+    }
+
     // MARK: What Delete removes
 
     @Test func anEntryOfTheAuthorsOwnGoesAndCommandZBringsItBack() throws {

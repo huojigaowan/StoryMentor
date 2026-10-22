@@ -1,17 +1,15 @@
+import AppKit
 import Combine
 import Foundation
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum StudioSection: String {
-    case writing, workshop
-}
-
 /// The screenplay is the default workspace; planning tools remain available.
 struct WorkspaceView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(AISettingsStore.self) private var settings
+    @Environment(ICloudBackupController.self) private var backup
     @Query(sort: \StoryProject.updatedAt, order: .reverse)
     private var projects: [StoryProject]
 
@@ -27,17 +25,14 @@ struct WorkspaceView: View {
     @State private var showingRecoveredCleanup = false
     @State private var didRepairLegacyProjects = false
     @State private var showingNewProject = false
-    @State private var section: StudioSection = .writing
     @AppStorage("storymentor.planning.mode") private var planningModeRaw = ScreenplayPlanningMode.script.rawValue
     @AppStorage("storymentor.workspace.focused-writing-layout-version") private var writingLayoutVersion = 0
-    @State private var workshopCardID: UUID?
     @State private var workshopSession: WorkshopSession?
     @State private var newProjectTitle = ""
     @State private var episodeSplitToast = ""
     @State private var showingEpisodeSplitToast = false
     @State private var episodeSplitToastToken = UUID()
     @State private var importingScript = false
-    @State private var showingScriptAnalysis = false
     @State private var processingImport = false
     /// A failed import says why in an alert. Nothing is pinned above the page:
     /// a line there pushed every page down under the toolbar's blur.
@@ -49,6 +44,7 @@ struct WorkspaceView: View {
     @State private var writingSeeds: [UUID: String] = [:]
     @State private var navigator = WritingNavigator()
     @AppStorage("storymentor.workspace.shows-sidebar") private var showsSidebar = true
+    @AppStorage(EditorPreferences.appearanceKey) private var appearanceRaw = EditorAppearanceMode.system.rawValue
 
     private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
         Binding(get: { showsSidebar ? .all : .detailOnly },
@@ -56,8 +52,11 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private var sidebar: some View {
-        if let project = selectedProject, section == .writing {
+        if let project = selectedProject {
             WritingSidebar(project: project,
+                projects: projects,
+                onSelectProject: { selectProject($0.id) },
+                onNewProject: { _ = createNewProject() },
                 onSelectEpisode: { activateEpisode($0, in: project) },
                 onNewEpisode: { createEpisode(in: project) },
                 onRenameEpisode: { episode in
@@ -78,7 +77,7 @@ struct WorkspaceView: View {
         Group {
             if let project = selectedProject {
                 workspaceContent(project)
-                    .id("\(project.id)-\(section.rawValue)-\(section == .workshop ? (workshopCardID?.uuidString ?? "start") : "document")")
+                    .id("\(project.id)-writing-\(project.currentDocumentID)")
             } else {
                 ContentUnavailableView("从一个故事开始", systemImage: "square.and.pencil",
                     description: Text("新建故事，从任意一个想法与 AI 开始。"))
@@ -90,15 +89,17 @@ struct WorkspaceView: View {
             ToolbarItem(placement: .navigation) {
                 Picker("工作区", selection: workspaceDestination) {
                     ForEach(ScreenplayPlanningMode.allCases) { mode in
-                        Text(mode.displayTitle).tag(mode.rawValue)
+                        Label(mode.displayTitle, systemImage: mode.symbol)
+                            .labelStyle(.iconOnly)
+                            .help(mode.displayTitle)
+                            .tag(mode.rawValue)
                     }
                 }
                 .pickerStyle(.segmented)
                 .controlSize(.regular)
-                .frame(width: 290)
-                .help("正文写作、按需查阅资料、在节拍板与大纲上规划，或并排参考")
+                .frame(width: 135)
+                .help("正文 · 故事")
             }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItemGroup(placement: .primaryAction) {
                 if workshopSession?.generatingEpisodes == true {
                     Button { workshopSession?.stop() } label: { Image(systemName: "stop.fill") }
@@ -114,50 +115,29 @@ struct WorkspaceView: View {
                 planningModeRaw = ScreenplayPlanningMode.script.rawValue
                 writingLayoutVersion = 1
             }
+            // The 资料 page is on the 节拍板 now.
+            if planningModeRaw == ScreenplayPlanningMode.legacyMaterialPage {
+                planningModeRaw = ScreenplayPlanningMode.bagua.rawValue
+            }
             activateInitialProject()
             repairLegacyDataIfNeeded()
+            openPendingPrimaryRoute()
         }
         .task(id: selectedProject?.id) { loadWorkshop() }
         .onReceive(NotificationCenter.default.publisher(for: .storyMentorImportScript)) { _ in importingScript = true }
-        .onReceive(NotificationCenter.default.publisher(for: .storyMentorScriptAnalysis)) { _ in
-            if workshopSession != nil, !processingImport { showingScriptAnalysis = true }
-        }
         .fileImporter(isPresented: $importingScript, allowedContentTypes: ScriptIntake.contentTypes, allowsMultipleSelection: false) { result in
             readImport(result)
         }
-        .confirmationDialog(pendingImport.map { "导入「\($0.fileName)」" } ?? "导入",
-                            isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
-                            titleVisibility: .visible, presenting: pendingImport) { pending in
-            if !pending.plan.entries.isEmpty {
-                Button("读进资料，正文留空") { performImport(pending, fillingEmptyText: false) }
-                    .keyboardShortcut(.defaultAction)
-            }
-            if pending.textIsEmpty {
-                Button(pending.plan.entries.isEmpty ? "把原文放进正文" : "读进资料，原文也放进正文") {
-                    performImport(pending, fillingEmptyText: true)
-                }
-            }
-            Button("取消", role: .cancel) { pendingImport = nil }
-        } message: { pending in
-            Text(pending.message)
-        }
-        .sheet(isPresented: $showingScriptAnalysis) {
-            if let session = workshopSession {
-                WorkshopScriptAnalysisSheet(session: session) {
-                    showingScriptAnalysis = false
-                    planningModeRaw = ScreenplayPlanningMode.board.rawValue
-                    section = .writing
-                }
+        .sheet(isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } })) {
+            if let pending = pendingImport {
+                ScriptImportReview(pending: pending,
+                    cancel: { pendingImport = nil },
+                    extract: { performImport(pending, fillingEmptyText: false) },
+                    importText: { clean in performImport(pending, fillingEmptyText: true, cleaningSymbols: clean) },
+                    importOriginal: { importOriginalFinalDraft(pending) } )
             }
         }
         .onChange(of: projects.map(\.id)) { _, _ in activateInitialProject() }
-        .sheet(isPresented: $showingNewProject) {
-            NewProjectSheet(defaultTitle: newProjectTitle) { request in
-                // Conventional pagination and no saved episode plan: nothing
-                // short-drama shaped is preset before the author asks for it.
-                createProject(title: request.title, format: .standard) != nil
-            }.id(newProjectTitle)
-        }
     }
 
     private var workspaceDestination: Binding<String> {
@@ -165,44 +145,11 @@ struct WorkspaceView: View {
             if let project = selectedProject { ScreenplayEditorSync.flush(projectID: project.id) }
             workshopSession?.stopDiscussion()
             planningModeRaw = value
-            section = .writing
         })
     }
 
-    private func addWorkshopCard(_ area: WorkshopArea) {
-        guard let session = workshopSession, let project = selectedProject else { return }
-        do {
-            let cards = session.document.cards(in: area)
-            let ordinal = (area == .outline || area == .manuscript)
-                ? ((1...session.document.spec.episodeCount).first { n in !cards.contains { $0.episodeOrdinal == n } } ?? 1)
-                : min(project.currentEpisode?.ordinal ?? 1, session.document.spec.episodeCount)
-            let episode = project.episodes.first { $0.ordinal == ordinal }
-            ScreenplayEditorSync.flush(projectID: project.id)
-            if area == .manuscript {
-                planningModeRaw = ScreenplayPlanningMode.script.rawValue
-                section = .writing
-                return
-            }
-            let source = episode?.id == project.currentEpisode?.id ? project.screenplayText : (episode?.bodyText ?? "")
-            workshopCardID = try session.add(area, ordinal: ordinal, sourceText: source)
-            planningModeRaw = ScreenplayPlanningMode.board.rawValue
-            section = .writing
-            session.error = ""
-        } catch { session.error = error.localizedDescription }
-    }
-
     @ViewBuilder private func workspaceContent(_ project: StoryProject) -> some View {
-        if section == .writing {
-            composeWorkspace(project).id("\(project.currentDocumentID)-\(project.projectFormat.rawValue)")
-        } else if let session = workshopSession, session.document.projectID == project.id {
-            WorkshopView(project: project, session: session, selectedID: $workshopCardID, onAdd: addWorkshopCard,
-                openEpisodes: { section = .writing }) { section = .writing }
-        } else {
-            VStack(spacing: 12) {
-                Text("正在打开共创工作区…").foregroundStyle(.secondary)
-                Button("重新载入") { loadWorkshop() }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+        composeWorkspace(project).id("\(project.currentDocumentID)-\(project.projectFormat.rawValue)")
     }
 
     private func loadWorkshop() {
@@ -211,12 +158,92 @@ struct WorkspaceView: View {
         workshopSession?.stop()
         do {
             workshopSession = try WorkshopSessionRegistry.session(projectID: project.id, store: .project(project.id))
-            workshopCardID = nil
         }
         catch { workshopSession = nil; presentPersistenceError(error) }
     }
 
     var body: some View {
+        screenplayWorkspace
+            .task {
+                UserDefaults.standard.removeObject(forKey: "storymentor.workspace.location")
+                EditorPreferences.applyAppearance(appearanceRaw)
+                repairLegacyDataIfNeeded()
+            }
+            .task {
+                guard !AppRuntime.usesIsolatedData else { return }
+                backup.configure(context: modelContext) {
+                    let current = try modelContext.fetch(FetchDescriptor<StoryProject>())
+                    current.forEach { ScreenplayEditorSync.flush(projectID: $0.id) }
+                }
+                await backup.automaticLoop()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .openPrimaryWritingWorkspace)) { _ in
+                openPendingPrimaryRoute()
+            }
+            .sheet(isPresented: $showingNewProject) {
+                NewProjectSheet(defaultTitle: newProjectTitle) { request in
+                    // Conventional pagination and no saved episode plan: nothing
+                    // short-drama shaped is preset before the author asks for it.
+                    guard createProject(title: request.title, format: .standard) != nil else { return false }
+                    return true
+                }.id(newProjectTitle)
+            }
+            .alert("无法保存更改", isPresented: $showingPersistenceError) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(persistenceError)
+            }
+            .alert("无法导入", isPresented: Binding(
+                get: { importProblem != nil },
+                set: { if !$0 { importProblem = nil } }
+            )) {
+                Button("好", role: .cancel) { importProblem = nil }
+            } message: {
+                Text(importProblem ?? "")
+            }
+            .alert("重命名分集", isPresented: $showingEpisodeRename) {
+                TextField("分集名称", text: $episodeRenameDraft)
+                Button("取消", role: .cancel) {}
+                Button("好") {
+                    guard let project = selectedProject, let episode = project.currentEpisode else { return }
+                    do { try StoryEpisodeStore.rename(episode, title: episodeRenameDraft, project: project); try ProjectPersistenceStore.savePendingChanges(in: modelContext) }
+                    catch { presentPersistenceError(error) }
+                }
+            }
+            .alert(
+                "删除项目",
+                isPresented: Binding(
+                    get: { pendingDeleteProject != nil },
+                    set: { if !$0 { cancelDeleteProject() } }
+                ),
+                presenting: pendingDeleteProject
+            ) { project in
+                Button("取消", role: .cancel) { cancelDeleteProject() }
+                Button("删除", role: .destructive) { performDeleteProject(project) }
+            } message: { project in
+                Text("确定要删除项目“\(project.title)”吗？此操作不可撤销，它的分集和剧本都会一并删除。")
+            }
+            .alert(deleteEpisodesTitle, isPresented: Binding(
+                get: { !pendingDeleteEpisodeIDs.isEmpty },
+                set: { if !$0 { pendingDeleteEpisodeIDs = [] } }
+            )) {
+                Button("取消", role: .cancel) { pendingDeleteEpisodeIDs = [] }
+                Button("删除", role: .destructive) { performDeleteEpisodes() }
+            } message: {
+                Text(deleteEpisodesMessage)
+            }
+            .alert("清理自动恢复项目", isPresented: $showingRecoveredCleanup) {
+                Button("取消", role: .cancel) {}
+                Button("清理", role: .destructive) { cleanupRecoveredProjects() }
+            } message: {
+                let count = recoveredProjects.count
+                Text(count == 0
+                     ? "当前没有自动恢复项目。"
+                     : "将删除 \(count) 个「恢复的剧本项目」。它们是旧版本删除项目时留下的残留，删除逻辑现已修好，不会再重新出现。此操作不可撤销。")
+            }
+    }
+
+    private var screenplayWorkspace: some View {
         NavigationSplitView(columnVisibility: sidebarVisibility) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 190, ideal: 236, max: 340)
@@ -225,59 +252,20 @@ struct WorkspaceView: View {
         }
         .environment(navigator)
         .overlay(alignment: .bottom) { episodeSplitToastOverlay }
-        .alert("无法保存更改", isPresented: $showingPersistenceError) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(persistenceError)
+    }
+
+    // MARK: Screenplay Workspace Route
+
+    private func openPendingPrimaryRoute() {
+        guard let request = PrimaryWritingWorkspaceRoute.take() else { return }
+        if let id = request.projectID {
+            guard projects.contains(where: { $0.id == id }) else { return }
+            selectProject(id)
         }
-        .alert("无法导入", isPresented: Binding(
-            get: { importProblem != nil },
-            set: { if !$0 { importProblem = nil } }
-        )) {
-            Button("好", role: .cancel) { importProblem = nil }
-        } message: {
-            Text(importProblem ?? "")
+        if request.newProject {
+            _ = createNewProject()
         }
-        .alert("重命名分集", isPresented: $showingEpisodeRename) {
-            TextField("分集名称", text: $episodeRenameDraft)
-            Button("取消", role: .cancel) {}
-            Button("好") {
-                guard let project = selectedProject, let episode = project.currentEpisode else { return }
-                do { try StoryEpisodeStore.rename(episode, title: episodeRenameDraft, project: project); try ProjectPersistenceStore.savePendingChanges(in: modelContext) }
-                catch { presentPersistenceError(error) }
-            }
-        }
-        .alert(
-            "删除项目",
-            isPresented: Binding(
-                get: { pendingDeleteProject != nil },
-                set: { if !$0 { cancelDeleteProject() } }
-            ),
-            presenting: pendingDeleteProject
-        ) { project in
-            Button("取消", role: .cancel) { cancelDeleteProject() }
-            Button("删除", role: .destructive) { performDeleteProject(project) }
-        } message: { project in
-            Text("确定要删除项目“\(project.title)”吗？此操作不可撤销，它的分集和剧本都会一并删除。")
-        }
-        .alert(deleteEpisodesTitle, isPresented: Binding(
-            get: { !pendingDeleteEpisodeIDs.isEmpty },
-            set: { if !$0 { pendingDeleteEpisodeIDs = [] } }
-        )) {
-            Button("取消", role: .cancel) { pendingDeleteEpisodeIDs = [] }
-            Button("删除", role: .destructive) { performDeleteEpisodes() }
-        } message: {
-            Text(deleteEpisodesMessage)
-        }
-        .alert("清理自动恢复项目", isPresented: $showingRecoveredCleanup) {
-            Button("取消", role: .cancel) {}
-            Button("清理", role: .destructive) { cleanupRecoveredProjects() }
-        } message: {
-            let count = recoveredProjects.count
-            Text(count == 0
-                 ? "当前没有自动恢复项目。"
-                 : "将删除 \(count) 个「恢复的剧本项目」。它们是旧版本删除项目时留下的残留，删除逻辑现已修好，不会再重新出现。此操作不可撤销。")
-        }
+        if request.deleteProject, let project = selectedProject { requestDeleteProject(project) }
     }
 
     private func composeWorkspace(_ project: StoryProject) -> some View {
@@ -295,8 +283,7 @@ struct WorkspaceView: View {
             },
             onRenameDocument: { renameProject(project, title: $0) },
             onOpenAssets: { },
-            workshopSession: workshopSession?.document.projectID == project.id ? workshopSession : nil,
-            requestedBeatID: workshopCardID
+            workshopSession: workshopSession?.document.projectID == project.id ? workshopSession : nil
         )
     }
 
@@ -371,30 +358,7 @@ struct WorkspaceView: View {
         if let project = selectedProject { ScreenplayEditorSync.flush(projectID: project.id) }
         workshopSession?.stop()
         selectedProjectID = projectID
-        workshopCardID = nil
-        section = .writing
         persistSelection(projectID)
-    }
-
-    private func splitByEpisodeMarkers(in project: StoryProject) {
-        guard project.episodes.count <= 1 else {
-            presentEpisodeSplitToast("请先在编辑器打开整本，或从备份恢复")
-            return
-        }
-        ScreenplayEditorSync.flush(projectID: project.id)
-        do {
-            switch try StoryEpisodeStore.splitSingleEpisodeProject(project: project, in: modelContext) {
-            case .applied(let count):
-                ScreenplayEditorSync.noteEpisodeSplit(projectID: project.id, text: project.screenplayText)
-                presentEpisodeSplitToast("已拆成 \(count) 集")
-            case .notEnoughMarkers:
-                presentEpisodeSplitToast("未找到两个以上的「第N集」标题行")
-            case .alreadyMultipleEpisodes:
-                presentEpisodeSplitToast("请先在编辑器打开整本，或从备份恢复")
-            }
-        } catch {
-            presentEpisodeSplitToast(error.localizedDescription)
-        }
     }
 
     /// Reads the picked file and works out its 资料 at once, so the question
@@ -406,11 +370,11 @@ struct WorkspaceView: View {
         }
         do {
             guard let url = try result.get().first else { return }
-            let text = try ScriptIntake.read(url: url)
-            let pending = PendingImport(fileName: url.lastPathComponent, text: text,
-                                        plan: ScriptMaterialImport.plan(text: text),
+            let source = try ScriptIntake.readSource(url: url)
+            let pending = PendingImport(source: source,
+                                        plan: ScriptMaterialImport.plan(text: source.text),
                                         textIsEmpty: ScriptIntake.textIsEmpty(project))
-            guard !pending.plan.entries.isEmpty || pending.textIsEmpty else {
+            guard source.finalDraft != nil || !pending.plan.entries.isEmpty || pending.textIsEmpty else {
                 importProblem = "「\(pending.fileName)」里没有认出人物、梗概、大纲或分集梗概。正文已经有内容，资料和正文都没有改动。"
                 return
             }
@@ -423,7 +387,7 @@ struct WorkspaceView: View {
     /// To rework a script, its 人物、梗概、大纲 and each episode's synopsis
     /// go into 资料 and 正文 stays empty: the author redesigns the entries and
     /// writes the episodes again. The episodes go into 正文 only when asked.
-    private func performImport(_ pending: PendingImport, fillingEmptyText: Bool) {
+    private func performImport(_ pending: PendingImport, fillingEmptyText: Bool, cleaningSymbols: Bool = false) {
         pendingImport = nil
         guard let project = selectedProject else { return }
         loadWorkshop()
@@ -437,14 +401,33 @@ struct WorkspaceView: View {
         do {
             let outcome = try ScriptMaterialImport.importScript(
                 pending.text, fileName: pending.fileName, plan: pending.plan, fillingEmptyText: fillingEmptyText,
+                cleaningSymbols: cleaningSymbols,
                 project: project, context: modelContext, session: session, store: .project(project.id))
-            workshopCardID = nil
-            section = .writing
-            planningModeRaw = ScreenplayPlanningMode.board.rawValue
+            planningModeRaw = ScreenplayPlanningMode.bagua.rawValue
             presentEpisodeSplitToast(outcome.summary)
         } catch {
             importProblem = error.localizedDescription
         }
+    }
+
+    private func importOriginalFinalDraft(_ pending: PendingImport) {
+        pendingImport = nil
+        guard var project = selectedProject, !processingImport else { return }
+        ScreenplayEditorSync.flush(projectID: project.id)
+        do {
+            if !ScriptIntake.textIsEmpty(project) {
+                let title = URL(fileURLWithPath: pending.fileName).deletingPathExtension().lastPathComponent
+                guard let id = createProject(title: title, format: .standard),
+                      let made = try modelContext.fetch(FetchDescriptor<StoryProject>(predicate: #Predicate { $0.id == id })).first else { return }
+                project = made
+            }
+            processingImport = true
+            defer { processingImport = false }
+            guard try ScriptIntake.importFinalDraft(pending.source, project: project, context: modelContext,
+                                                    store: .project(project.id)) else { return }
+            planningModeRaw = ScreenplayPlanningMode.script.rawValue
+            presentEpisodeSplitToast("已按原格式导入 \(pending.fileName)。导入报告保存在项目文件夹。")
+        } catch { importProblem = error.localizedDescription }
     }
 
     /// Longer messages stay up long enough to read; a newer message keeps its
@@ -466,7 +449,7 @@ struct WorkspaceView: View {
     private var episodeSplitToastOverlay: some View {
         if showingEpisodeSplitToast {
             Text(episodeSplitToast)
-                .font(.callout.weight(.medium))
+                .interfaceFont(.callout.weight(.medium))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .studioGlassSurface(cornerRadius: 12)
@@ -492,7 +475,7 @@ struct WorkspaceView: View {
 
     private func requestDeleteEpisodes(_ episodes: [StoryEpisode]) {
         guard workshopSession?.busy != true, !processingImport else {
-            presentEpisodeSplitToast("请先等当前的 AI 任务或导入完成，再删除分集")
+            presentEpisodeSplitToast("请先等待当前的 AI 任务或导入完成，再删除分集")
             return
         }
         pendingDeleteEpisodeIDs = episodes.sorted { $0.ordinal < $1.ordinal }.map(\.id)
@@ -644,10 +627,16 @@ struct WorkspaceView: View {
     }
 }
 
+/// Where the window is: the screenplay workspace or the 文库.
+enum StudioLocation: String {
+    case screenplay, library
+}
+
 /// A picked file, read and parsed, before the author chooses where it goes.
 private struct PendingImport {
-    let fileName: String
-    let text: String
+    let source: ScriptIntake.ImportedSource
+    var fileName: String { source.fileName }
+    var text: String { source.text }
     let plan: ScriptMaterialImport.Plan
     /// 正文 has no text at all, so the episodes could go in.
     let textIsEmpty: Bool
@@ -663,5 +652,56 @@ private struct PendingImport {
         if !textIsEmpty { lines.append("正文里已经有内容，不会改动。") }
         lines.append("原稿另存在项目文件夹里，“导入稿拆解”仍然可以用。")
         return lines.joined(separator: "\n")
+    }
+}
+
+private struct ScriptImportReview: View {
+    let pending: PendingImport
+    let cancel: () -> Void
+    let extract: () -> Void
+    let importText: (Bool) -> Void
+    let importOriginal: () -> Void
+    @State private var cleaningSymbols = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("导入「\(pending.fileName)」").font(.headline)
+            if let fdx = pending.source.finalDraft {
+                Text("按原格式导入保留可支持的元素、纸张、标题页、场号与修订。提取为资料只使用文字。")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(fdx.lossReport.isEmpty ? "未发现已知的格式损失；复杂排版仍请核对。" : "以下内容需要核对：")
+                        ForEach(Array(fdx.lossReport.detailLines.dropFirst().enumerated()), id: \.offset) { _, line in
+                            Text(line).textSelection(.enabled)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 180)
+            } else {
+                Text(pending.message)
+                if pending.textIsEmpty {
+                    Toggle("清理剧本符号、缩进并整理集号", isOn: $cleaningSymbols)
+                    Text("默认保留文字。开启后会移除装饰符号、emoji 与每行首尾空白，并统一集号；下方展示符号清理效果。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ScrollView {
+                        Text(String((cleaningSymbols ? ScriptIntake.cleaningImportedSymbols(pending.text) : pending.text).prefix(5_000)))
+                            .font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 160)
+                    if pending.text.count > 5_000 { Text("预览前 5,000 字；导入处理全文。").font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+            HStack {
+                Button("取消", action: cancel).keyboardShortcut(.cancelAction)
+                Spacer()
+                if !pending.plan.entries.isEmpty { Button("提取为资料", action: extract) }
+                if pending.source.finalDraft != nil {
+                    Button(pending.textIsEmpty ? "按原格式导入正文" : "导入为新故事", action: importOriginal)
+                        .keyboardShortcut(.defaultAction)
+                } else if pending.textIsEmpty {
+                    Button(cleaningSymbols ? "转换并导入" : "原文放进正文") { importText(cleaningSymbols) }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }.padding(24).frame(width: 640)
     }
 }

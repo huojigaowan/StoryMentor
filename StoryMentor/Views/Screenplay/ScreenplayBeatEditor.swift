@@ -21,7 +21,7 @@ struct ScreenplayBeatEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("排进大纲").font(.title2.bold())
+            Text("排进大纲").interfaceFont(.title2.bold())
             Text(beat.title.isEmpty ? "未命名节拍" : beat.title).foregroundStyle(.secondary)
             Divider()
             Toggle("排进大纲", isOn: $scheduled)
@@ -38,7 +38,7 @@ struct ScreenplayBeatEditor: View {
             }
             .disabled(!scheduled)
             Text("写第 \(max(1, episode)) 集时，这张卡片会按它在大纲上的位置交给 AI；没排进大纲的卡片不会。")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }

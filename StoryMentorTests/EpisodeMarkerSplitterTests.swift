@@ -68,14 +68,18 @@ struct EpisodeMarkerSplitterTests {
         #expect(renumbered?.last?.body.hasPrefix("__第4集__\n") == true)
     }
 
-    @Test func bareMarkdownWrapperIsRecognizedAndSinglePartRenumbers() {
+    @Test func bareMarkdownWrapperIsRecognizedAndSinglePartRenumbersOnlyWithExplicitConversion() {
         let parts = EpisodeMarkerSplitter.split("**第一集**\n\n甲\n**第二集**\n\n乙\n")
         #expect(parts?.map(\.ordinal) == [1, 2])
         #expect(parts?.first?.body.hasPrefix("**第一集**\n") == true)
 
-        let single = ScriptIntake.analyze(fileName: "single.md", text: "**第10集**\n\n独集正文。")
+        let source = "**第10集**\n\n独集正文。"
+        let single = ScriptIntake.analyze(fileName: "single.md", text: source)
         #expect(single.parts.map(\.ordinal) == [1])
-        #expect(single.parts[0].body.hasPrefix("**第1集**\n"))
-        #expect(single.text.hasPrefix("**第1集**\n"))
+        #expect(single.parts[0].body == source)
+        #expect(single.text == source)
+        let converted = ScriptIntake.analyze(fileName: "single.md", text: source, cleaningSymbols: true)
+        #expect(converted.parts[0].body.hasPrefix("**第1集**\n"))
+        #expect(converted.text.hasPrefix("**第1集**\n"))
     }
 }

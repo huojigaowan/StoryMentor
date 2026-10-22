@@ -46,6 +46,16 @@ nonisolated struct FountainParagraphSnapshot: Identifiable, Sendable {
     let inferredType: FountainElementType
 }
 
+/// 作者在一段上手动指定的元素，只留“是不是场景标题”。后台线程划分场次时用它，
+/// 不必带上整套元素样式。
+nonisolated struct FountainSceneHeadingOverride: Codable, Hashable, Sendable {
+    /// 段落序号（只有 \n 换行时就是行号）。
+    let lineIndex: Int
+    /// 指定时那一段去掉首尾空白的文字；空表示还没打字的新段落。文字已经变了，这条指定不算数。
+    let textFingerprint: String
+    let isSceneHeading: Bool
+}
+
 nonisolated struct FountainSceneSnapshot: Identifiable, Hashable, Sendable {
     var id: Int { index }
     let index: Int
@@ -677,9 +687,15 @@ nonisolated enum FountainParser {
         }
     }
 
-    static func scenes(in text: String) -> [FountainSceneSnapshot] {
+    /// `overrides` 是作者在段落上指定的元素：指定成场景标题的段落开新的一场，
+    /// 指定成别的元素的段落不再按推断开场。侧栏、大纲和跳转都要传入，
+    /// 才和报告、打印里的场次一致。
+    static func scenes(
+        in text: String,
+        overrides: [FountainSceneHeadingOverride] = []
+    ) -> [FountainSceneSnapshot] {
         let lines = text.components(separatedBy: "\n")
-        var starts = sceneHeadingLineIndices(in: text, lines: lines)
+        var starts = sceneHeadingLineIndices(in: text, lines: lines, overrides: overrides)
         let headingStarts = Set(starts)
         if starts.isEmpty {
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -730,12 +746,29 @@ nonisolated enum FountainParser {
 
     /// 场景标题所在的行号。按段落判断，这样“脚店后堂。”这类要看上下文的标题也算；
     /// 换行符不是 \n 的稿子退回逐行判断。
-    private static func sceneHeadingLineIndices(in text: String, lines: [String]) -> [Int] {
+    private static func sceneHeadingLineIndices(
+        in text: String,
+        lines: [String],
+        overrides: [FountainSceneHeadingOverride]
+    ) -> [Int] {
         let usesOnlyNewlines = !text.contains { "\r\u{2028}\u{2029}\u{85}".contains($0) }
         guard usesOnlyNewlines else { return lines.indices.filter { isSceneHeading(lines[$0]) } }
-        return paragraphs(in: text)
+        let inferred = paragraphs(in: text)
             .filter { $0.inferredType == .sceneHeading && $0.index < lines.count }
             .map(\.index)
+        guard !overrides.isEmpty else { return inferred }
+        // 只有 \n 换行时，段落序号就是行号。
+        var headings = Set(inferred)
+        for override in overrides where lines.indices.contains(override.lineIndex) {
+            let line = lines[override.lineIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard override.textFingerprint == line || (override.textFingerprint.isEmpty && line.isEmpty) else { continue }
+            if override.isSceneHeading {
+                if !line.isEmpty { headings.insert(override.lineIndex) }
+            } else {
+                headings.remove(override.lineIndex)
+            }
+        }
+        return headings.sorted()
     }
 
     static func replacingScene(
@@ -777,22 +810,6 @@ nonisolated enum FountainParser {
         return standardizingSceneFlow(in: replaced)
     }
 
-    static func replacingSceneHeading(
-        at index: Int,
-        in fullText: String,
-        with heading: String
-    ) -> String {
-        let snapshots = scenes(in: fullText)
-        guard snapshots.indices.contains(index) else { return fullText }
-        var lines = fullText.components(separatedBy: "\n")
-        let scene = snapshots[index]
-        let localized = localizedSceneHeading(heading)
-            ?? "内. \(heading.trimmingCharacters(in: .whitespacesAndNewlines))"
-        guard lines.indices.contains(scene.startLine) else { return fullText }
-        lines[scene.startLine] = localized
-        return standardizingSceneFlow(in: lines.joined(separator: "\n"))
-    }
-
     /// Normalizes whitespace between scenes without inventing pagination.
     /// Author-authored Fountain `===` paragraphs are semantic forced page
     /// breaks and therefore survive this operation.
@@ -823,16 +840,12 @@ nonisolated enum FountainParser {
         return prefix.isEmpty ? body : "\(prefix)\n\n\(body)"
     }
 
-    /// Compatibility entry point for saved call sites from earlier versions.
-    static func enforcingScenePageBreaks(in text: String) -> String {
-        standardizingSceneFlow(in: text)
-    }
-
     static func characterRange(
         forSceneAt index: Int,
-        in text: String
+        in text: String,
+        overrides: [FountainSceneHeadingOverride] = []
     ) -> NSRange? {
-        let snapshots = scenes(in: text)
+        let snapshots = scenes(in: text, overrides: overrides)
         guard snapshots.indices.contains(index) else { return nil }
         let lines = text.components(separatedBy: "\n")
         let scene = snapshots[index]
@@ -1088,16 +1101,6 @@ nonisolated enum FountainParser {
         guard !value.isEmpty else { return false }
         let structural = elementType(for: value, previousWasCharacter: false)
         return isHardStructural(structural, line: value) || isForcedCharacterCue(value)
-    }
-
-    static func isLongActionLine(_ line: String) -> Bool {
-        let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return false }
-        if hasDialogueQuotes(value) { return false }
-        if actionLikeCJKName(value) { return true }
-        let endings = value.filter { "。！？!?".contains($0) }.count
-        if endings > 0 && value.count >= 8 { return true }
-        return value.count >= 36
     }
 
     static func isForcedCharacterCue(_ line: String) -> Bool {
@@ -2031,16 +2034,6 @@ nonisolated enum ChineseScreenplayTiming {
         }
         return max(total, 1)
     }
-
-    static func formattedDuration(_ seconds: Double) -> String {
-        let rounded = max(Int(seconds.rounded()), 1)
-        let minutes = rounded / 60
-        let remainingSeconds = rounded % 60
-        if minutes == 0 { return "约 \(remainingSeconds) 秒" }
-        if remainingSeconds == 0 { return "约 \(minutes) 分钟" }
-        return "约 \(minutes) 分 \(remainingSeconds) 秒"
-    }
-
 
     private static func effectiveCharacterCount(in text: String) -> Int {
         text.reduce(into: 0) { count, character in

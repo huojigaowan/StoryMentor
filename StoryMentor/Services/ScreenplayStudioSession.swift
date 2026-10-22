@@ -57,7 +57,6 @@ final class ScreenplayStudioSession {
     }
 
     func open(_ panelID: String) { guard isCurrentDocument else { return }; _ = editor.flushEditing(); panel = StudioPanelRequest(id: panelID) }
-    func closePanel() { panel = nil }
     func report(_ error: Error) { errorMessage = error.localizedDescription; showsError = true }
     func save() {
         guard isCurrentDocument else { return }
@@ -111,9 +110,6 @@ final class ScreenplayStudioSession {
         editor.selectRange(range)
         selectedTextRevision += 1
     }
-    func replaceSelection(with replacement: String, title: String) {
-        replace(range: selection, with: replacement, title: title)
-    }
     @discardableResult
     func replace(range: NSRange, with replacement: String, title: String) -> Bool {
         guard checkpoint(title) else { return false }
@@ -122,15 +118,176 @@ final class ScreenplayStudioSession {
         save()
         return true
     }
+    /// 整篇换成另一份文字，先记一个版本快照。只替换两份文字不同的那一截：
+    /// 整篇替换会让每一段都继承第一个字的元素指定。
+    @discardableResult
     func replaceDocument(with value: String, title: String,
-                         assignments: [ScreenplayParagraphElementAssignment]? = nil) {
-        guard checkpoint(title) else { return }
-        let length = (text as NSString).length
-        editor.replaceRange(NSRange(location: 0, length: length), with: value)
+                         assignments: [ScreenplayParagraphElementAssignment]? = nil) -> Bool {
+        guard checkpoint(title) else { return false }
+        if let edit = ScreenplayTextReplacement.difference(from: text, to: value) {
+            guard editor.replace([edit], actionName: title) else {
+                report(WorkbenchError.message("未能替换正文，原稿未更改。"))
+                return false
+            }
+        }
         _ = editor.flushEditing()
         if let assignments { workspace.documentElementAssignments = assignments }
         save()
+        return true
     }
+
+    /// 几处替换，先记一个版本快照，然后是一次原生撤销。每一处只换自己那几个字，
+    /// 人物行、场景标题上的元素指定留在原处。
+    @discardableResult
+    func replace(_ edits: [ScreenplayTextReplacement], title: String) -> Bool {
+        guard !edits.isEmpty else { return true }
+        guard checkpoint(title) else { return false }
+        guard editor.replace(edits, actionName: title) else {
+            report(WorkbenchError.message("未能替换正文，原稿未更改。"))
+            return false
+        }
+        _ = editor.flushEditing()
+        save()
+        return true
+    }
+
+    /// 角色全局改名：全剧所有分集里这个名字出现的每一处都改。其他分集按各自的元素指定找段落，
+    /// 改之前先各记一个版本快照，哪一集记不下就整件不做；当前这一集照常记快照，一次 ⌘Z 撤回。
+    /// 返回改了几处；出错时已经告诉作者，返回 nil。
+    @discardableResult
+    func renameCharacterEverywhere(_ oldName: String, to newName: String) -> Int? {
+        renameCharacterEverywhere([oldName], to: newName)
+    }
+
+    /// 几种写法（“沈青颜”“沈清晏”）一起改成同一个新名字。
+    @discardableResult
+    func renameCharacterEverywhere(_ oldNames: [String], to newName: String) -> Int? {
+        guard isCurrentDocument, !oldNames.isEmpty else { return nil }
+        let title = "角色改名：\(oldNames.joined(separator: "、")) → \(newName)"
+        let current = editor.flushEditing() ?? text
+        let currentParagraphs = ScreenplayElementResolver.paragraphs(
+            in: current, assignments: paragraphAssignments, styles: workspace.elementStyles)
+        struct Pending {
+            let episode: StoryEpisode
+            let state: ScreenplayWorkspaceState
+            let text: String
+            let assignments: [ScreenplayParagraphElementAssignment]
+        }
+        var pending: [Pending] = []
+        var currentEdits: [ScreenplayTextReplacement] = []
+        var count = 0
+        do {
+            let sources = try otherEpisodeSources()
+            // 更长的人物名（改“李明”时的“李明亮”）在哪一集出现过都不拆。
+            let speakers = ScreenplayCharacterRenameSurvey.speakers(in: [currentParagraphs] + sources.map(\.paragraphs))
+            currentEdits = ScreenplayCharacterRenamer.replacements(
+                oldNames, to: newName, in: current, paragraphs: currentParagraphs, protecting: speakers)
+            count = currentEdits.count
+            for source in sources {
+                let renamed = ScreenplayCharacterRenamer.renaming(
+                    oldNames, to: newName, in: source.episode.bodyText, paragraphs: source.paragraphs,
+                    assignments: source.assignments, styles: source.styles, protecting: speakers)
+                guard renamed.count > 0 else { continue }
+                let state: ScreenplayWorkspaceState
+                if let existing = source.state {
+                    state = existing
+                } else {
+                    // 从没打开过的集：建一份工作区状态，用来存它的版本快照。
+                    state = ScreenplayWorkspaceState(projectID: source.episode.id)
+                    try ScreenplayProjectFormatStore.configureIfNeeded(state, for: project.projectFormat)
+                    modelContext.insert(state)
+                }
+                pending.append(Pending(episode: source.episode, state: state, text: renamed.text,
+                                       assignments: renamed.assignments))
+                count += renamed.count
+            }
+            // 先把每一集改名前的样子记下来；任何一集记不下，哪一集都不改。
+            for item in pending {
+                guard item.state.addRevision(
+                    title: title,
+                    fountainText: item.episode.bodyText,
+                    sourceOutline: ScreenplayVersionStore.outlineSnapshot(project),
+                    adoptedScenesData: item.episode.adoptedScenesData,
+                    parentID: item.episode.activeRevisionID
+                ) else {
+                    throw WorkbenchError.message("第\(item.episode.ordinal)集的版本快照没有记下（\(item.state.lastVersionError ?? "原因不明")），各集都没有改名。")
+                }
+                if let revision = item.state.revisions.first, revision.fountainText == item.episode.bodyText {
+                    item.episode.activeRevisionID = revision.id
+                }
+            }
+        } catch {
+            report(error)
+            return nil
+        }
+        guard count > 0 else { return 0 }
+        if !currentEdits.isEmpty, !replace(currentEdits, title: title) { return nil }
+        guard !pending.isEmpty else { return count }
+        for item in pending {
+            item.episode.bodyText = item.text
+            item.state.documentElementAssignments = item.assignments
+        }
+        project.touch()
+        do {
+            try ProjectPersistenceStore.savePendingChanges(in: modelContext)
+        } catch {
+            report(WorkbenchError.message("当前这一集已改名，其他分集的改名没有存上：\(error.localizedDescription)"))
+            return nil
+        }
+        return count
+    }
+
+    /// 改名面板用：全剧每一集的文字与段落，当前这一集在前、用编辑器里最新的文字。
+    func characterRenameSurvey() -> ScreenplayCharacterRenameSurvey? {
+        guard isCurrentDocument else { return nil }
+        let current = editor.flushEditing() ?? text
+        do {
+            var episodes = [ScreenplayCharacterRenameSurvey.Episode(
+                isCurrent: true, text: current,
+                paragraphs: ScreenplayElementResolver.paragraphs(
+                    in: current, assignments: paragraphAssignments, styles: workspace.elementStyles))]
+            for source in try otherEpisodeSources() {
+                episodes.append(.init(isCurrent: false, text: source.episode.bodyText, paragraphs: source.paragraphs))
+            }
+            return ScreenplayCharacterRenameSurvey(episodes: episodes)
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+
+    /// 别的分集，按分集顺序：各自的工作区状态（从没打开过的集没有）、元素指定、样式和解析好的段落。
+    private struct EpisodeSource {
+        let episode: StoryEpisode
+        let state: ScreenplayWorkspaceState?
+        let assignments: [ScreenplayParagraphElementAssignment]
+        let styles: [ScreenplayElementStyleDefinition]
+        let paragraphs: [ScreenplayResolvedParagraph]
+    }
+
+    /// Who speaks in the other episodes, in episode order, each episode
+    /// read with its own element settings; none when they cannot be read.
+    func otherEpisodeSpeakers() -> [String] {
+        guard let sources = try? otherEpisodeSources() else { return [] }
+        return ScreenplayCharacterRenameSurvey.speakers(in: sources.map(\.paragraphs))
+    }
+
+    private func otherEpisodeSources() throws -> [EpisodeSource] {
+        let defaults = ScreenplayElementStyleDefinition.defaultStyles(for: project.projectFormat)
+        return try project.episodes.sorted(by: { $0.ordinal < $1.ordinal })
+            .filter { $0.id != workspace.projectID }
+            .map { episode in
+                let state = try ProjectPersistenceStore.existingScreenplayState(documentID: episode.id, in: modelContext)
+                let saved = state?.elementStyles ?? []
+                let styles = saved.isEmpty ? defaults : saved
+                let assignments = state?.documentElementAssignments ?? []
+                return EpisodeSource(
+                    episode: episode, state: state, assignments: assignments, styles: styles,
+                    paragraphs: ScreenplayElementResolver.paragraphs(in: episode.bodyText, assignments: assignments,
+                                                                     styles: styles))
+            }
+    }
+
     func addBookmark() {
         _ = editor.flushEditing()
         let paragraphs = FountainParser.paragraphs(in: text)

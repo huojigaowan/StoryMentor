@@ -8,7 +8,7 @@ struct ImportedAnalysisRecoveryTests {
 
     private func response(omit: WorkshopArea? = nil, forged: Bool = false) throws -> String {
         var cards: [[String: Any]] = []
-        for area in WorkshopArea.allCases where area != .manuscript && area != omit {
+        for area in WorkshopArea.allCases where area != .manuscript && area != .sequence && area != omit {
             for episode in area.usesEpisode ? [1, 2] : [1] {
                 cards.append([
                     "area": area.rawValue, "title": "\(area.title)\(episode)", "episodeOrdinal": episode,
@@ -83,8 +83,8 @@ struct ImportedAnalysisRecoveryTests {
              WorkshopCard(area: .scenes, title: "场景", episodeOrdinal: episode)]
         }
         let summary = WorkshopScriptAnalysis.coverageSummary(cards: cards, episodeOrdinals: Array(1...49))
-        #expect(summary.contains("分集方案 13/49 集；缺少第14–49集"))
-        #expect(summary.contains("具体场景 13/49 集；缺少第14–49集"))
+        #expect(summary.contains("分集梗概 13/49 集；缺少第14–49集"))
+        #expect(summary.contains("分场 13/49 集；缺少第14–49集"))
     }
 
     @Test func completeMergeRejectsMissingEpisodeEvenWhenEveryAreaExists() throws {

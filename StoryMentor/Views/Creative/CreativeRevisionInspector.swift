@@ -13,7 +13,6 @@ struct CreativeRevisionInspector: View {
     let onUndo: () -> Void
     let onLoad: (CreativeRevisionBranch) -> Void
     let onOpenEvidence: (CreativeEvidenceReference) -> Void
-    let onOpenMemory: () -> Void
     let onClose: () -> Void
 
     @Environment(AISettingsStore.self) private var settings
@@ -32,6 +31,7 @@ struct CreativeRevisionInspector: View {
                     intentSection
                     decisionsSection
                     manuscriptSection
+                    CreativeReferenceReviewNotice(session: session)
                     if !session.latestReply.isEmpty { replySection }
                     if let context = session.contextRecord { evidenceSection(context) }
                     if let discussion = session.discussionRecord { evidenceSection(discussion) }
@@ -52,15 +52,11 @@ struct CreativeRevisionInspector: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Label("依据与讨论", systemImage: "text.bubble").font(.headline)
+                Label("依据与讨论", systemImage: "text.bubble").interfaceFont(.headline)
                 Text(settings.provider.displayName + " · " + settings.selectedModel)
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Button(action: onOpenMemory) { Image(systemName: "books.vertical") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("打开故事记忆")
-                .help("回看已写正文、未来计划和尚未决定的问题")
             if !session.history.isEmpty {
                 Menu {
                     ForEach(session.history) { branch in
@@ -90,10 +86,10 @@ struct CreativeRevisionInspector: View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.documentTitle.isEmpty ? "当前剧本" : session.documentTitle)
-                    .font(.subheadline).fontWeight(.medium)
+                    .interfaceFont(.subheadline.weight(.medium))
                 Text(session.writingGoal != nil ? "\(session.scopeTitle) · 在本集末尾追加"
                      : (session.hasScope ? "\(session.scopeTitle) · \(session.originalText.count) 字" : "选择文字，或从一个想法开始"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 10)
             Menu(session.branch == nil ? "换范围" : "新一轮") {
@@ -112,18 +108,18 @@ struct CreativeRevisionInspector: View {
     @ViewBuilder private var intentSection: some View {
         if let branch = session.branch {
             VStack(alignment: .leading, spacing: 8) {
-                Text("本轮意图").font(.caption).foregroundStyle(.secondary)
+                Text("本轮意图").interfaceFont(.caption).foregroundStyle(.secondary)
                 Text(branch.intent.instruction).textSelection(.enabled)
                 if !branch.intent.preservations.isEmpty {
                     Label(branch.intent.preservations.joined(separator: "；"), systemImage: "pin")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .interfaceFont(.callout).foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
                 if let goal = branch.intent.writingGoal {
                     Text(goal.stopAt.map { "写到这里停：\($0)" } ?? "本次先试一小场")
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        .interfaceFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 } else {
-                    Text(branch.intent.mode.title).font(.caption).foregroundStyle(.secondary)
+                    Text(branch.intent.mode.title).interfaceFont(.caption).foregroundStyle(.secondary)
                 }
             }
         } else if let goal = session.writingGoal {
@@ -169,7 +165,7 @@ struct CreativeRevisionInspector: View {
                     .disabled(session.isSending || !session.canContinue)
                     Spacer(minLength: 8)
                 } else {
-                    Text("原文").font(.subheadline).fontWeight(.medium)
+                    Text("原文").interfaceFont(.subheadline.weight(.medium))
                     Spacer()
                 }
             }
@@ -186,7 +182,7 @@ struct CreativeRevisionInspector: View {
             if session.hasCandidate && !showsOriginal {
                 if session.isDeletion {
                     Label("此方案将删除所选 \(session.originalText.count) 字。", systemImage: "minus.circle")
-                        .font(.callout).fontWeight(.medium)
+                        .interfaceFont(.callout.weight(.medium))
                         .accessibilityLabel("删除候选：采用后将删除所选 \(session.originalText.count) 字")
                 }
                 if !session.isSending && session.canContinue {
@@ -201,18 +197,18 @@ struct CreativeRevisionInspector: View {
                     accessibilityLabel: session.isApplied ? "采用稿，只读，可以滚动、选择和复制" : "候选正文，只读，可以滚动、选择和复制")
                     .frame(minHeight: 180, idealHeight: 260, maxHeight: 380)
                 if session.candidateMatchesSource {
-                    Text("与原稿相同，无需采用；可以继续试写。").font(.caption).foregroundStyle(.secondary)
+                    Text("与原稿相同，无需采用；可以继续试写。").interfaceFont(.caption).foregroundStyle(.secondary)
                 } else if session.hasManualEdits {
-                    Text("手改正在保存…").font(.caption).foregroundStyle(.secondary)
+                    Text("手改正在保存…").interfaceFont(.caption).foregroundStyle(.secondary)
                 }
             } else if session.writingGoal?.kind == .continuation {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("从当前结尾接着写").font(.subheadline.weight(.medium))
+                    Text("从当前结尾接着写").interfaceFont(.subheadline.weight(.medium))
                     Text(verbatim: String((session.sourceDocuments.first { $0.documentID == session.documentID }?.text ?? "").suffix(320)))
-                        .font(.system(.callout, design: .monospaced))
+                        .interfaceFont(.system(.callout, design: .monospaced))
                         .foregroundStyle(.secondary).textSelection(.enabled)
                     Text("新内容会先出现在试稿中，采用时只追加到本集末尾。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .interfaceFont(.caption).foregroundStyle(.secondary)
                 }
             } else if session.originalText.isEmpty {
                 ContentUnavailableView("从空白处起笔", systemImage: "pencil.line",
@@ -220,7 +216,7 @@ struct CreativeRevisionInspector: View {
                     .frame(minHeight: 170)
             } else {
                 Text(session.originalText)
-                    .font(.system(.body, design: .monospaced))
+                    .interfaceFont(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6)
@@ -228,15 +224,15 @@ struct CreativeRevisionInspector: View {
 
             if session.sourceHasChanged && !session.isApplied && !session.isReverted {
                 Label("正文已变化。这份试写会保留；采用前请重新取入当前原文。", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .interfaceFont(.callout).foregroundStyle(.secondary)
             }
         }
     }
 
     private var replySection: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("这一笔的说明").font(.caption).foregroundStyle(.secondary)
-            Text(session.latestReply).font(.callout).textSelection(.enabled)
+            Text("这一笔的说明").interfaceFont(.caption).foregroundStyle(.secondary)
+            Text(session.latestReply).interfaceFont(.callout).textSelection(.enabled)
         }
     }
 
@@ -244,12 +240,12 @@ struct CreativeRevisionInspector: View {
         DisclosureGroup("作者决定 · \(session.decisions.count) 条生效", isExpanded: $showsDecisions) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("只有你明确记下的决定会保留到后续请求。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
                 ForEach(session.decisions) { decision in
                     HStack(alignment: .top, spacing: 8) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(decision.text).font(.callout).textSelection(.enabled)
-                            Text(decisionScopeTitle(decision.scope)).font(.caption).foregroundStyle(.secondary)
+                            Text(decision.text).interfaceFont(.callout).textSelection(.enabled)
+                            Text(decisionScopeTitle(decision.scope)).interfaceFont(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
                         Button { session.removeDecision(decision) } label: {
@@ -275,7 +271,7 @@ struct CreativeRevisionInspector: View {
                         .disabled(session.decisionDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if session.lastRemovedDecision != nil {
-                    Button("恢复刚停用的决定", action: session.restoreLastDecision).font(.callout)
+                    Button("恢复刚停用的决定", action: session.restoreLastDecision).interfaceFont(.callout)
                 }
             }
             .padding(.top, 10)
@@ -293,26 +289,27 @@ struct CreativeRevisionInspector: View {
     private func evidenceSection(_ context: CreativeSessionContextRecord) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(context.kind == .candidate ? "这份试写的原文依据" : "这次讨论的原文依据")
-                .font(.caption).fontWeight(.medium)
-            Text(context.coverage.summary).font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption.weight(.medium))
+            Text(context.coverage.summary).interfaceFont(.caption).foregroundStyle(.secondary)
                 .textSelection(.enabled)
+            CreativeReferencePanel(inventory: context.referenceInventory)
             if let intent = context.requestIntent, !intent.decisions.isEmpty {
                 Text("这次请求使用了 \(intent.decisions.count) 条作者决定。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
             }
             if let notes = context.requestIntent?.storyNotes, !notes.isEmpty {
                 DisclosureGroup("本次参考的计划和问题 · \(notes.count) 条") {
                     VStack(alignment: .leading, spacing: 9) {
                         ForEach(notes) { note in
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(note.kind.title).font(.caption).foregroundStyle(.secondary)
-                                Text(note.text).font(.callout).textSelection(.enabled)
+                                Text(note.kind.title).interfaceFont(.caption).foregroundStyle(.secondary)
+                                Text(note.text).interfaceFont(.callout).textSelection(.enabled)
                             }
                         }
                     }
                     .padding(.top, 6)
                 }
-                .font(.caption)
+                .interfaceFont(.caption)
             }
             if !context.evidence.isEmpty {
                 DisclosureGroup("原文依据 · \(context.evidence.count) 处", isExpanded: $showsEvidence) {
@@ -324,9 +321,9 @@ struct CreativeRevisionInspector: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                                 .buttonStyle(.link)
-                                Text(evidence.quote).font(.callout).textSelection(.enabled)
+                                Text(evidence.quote).interfaceFont(.callout).textSelection(.enabled)
                                 if !evidence.note.isEmpty {
-                                    Text(evidence.note).font(.caption).foregroundStyle(.secondary)
+                                    Text(evidence.note).interfaceFont(.caption).foregroundStyle(.secondary)
                                         .textSelection(.enabled)
                                 }
                             }
@@ -344,8 +341,8 @@ struct CreativeRevisionInspector: View {
                 ForEach(branch.messages) { message in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(message.role == .author ? "你" : "AI")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(message.text).font(.callout).textSelection(.enabled)
+                            .interfaceFont(.caption).foregroundStyle(.secondary)
+                        Text(message.text).interfaceFont(.callout).textSelection(.enabled)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -360,10 +357,10 @@ struct CreativeRevisionInspector: View {
                 Text(session.writingGoal != nil
                      ? "采用时只追加本轮试稿，已有正文保留。"
                      : "仅修改本轮范围，其他集和资料卡不会自动改写。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
             }
             if !session.errorMessage.isEmpty {
-                Text(session.errorMessage).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                Text(session.errorMessage).interfaceFont(.callout).foregroundStyle(.red).textSelection(.enabled)
                     .accessibilityLabel("共创错误：\(session.errorMessage)")
             }
             if session.needsRequestRecovery {
@@ -372,17 +369,17 @@ struct CreativeRevisionInspector: View {
             if session.needsReceiptRecovery, let branch = session.branch {
                 Button("重新核对保存状态") { onLoad(branch) }
                 Text("会核对当前正文与回执，不会再次写入正文。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
             }
             if session.isSending {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text(session.progressMessage).font(.callout).foregroundStyle(.secondary)
+                    Text(session.progressMessage).interfaceFont(.callout).foregroundStyle(.secondary)
                     Spacer(minLength: 8)
                     Button("停止", action: session.stop)
                 }
                 Text("可以继续写正文；这次回复会单独保留为候选。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
             } else if session.isApplied {
                 HStack {
                     Label("本轮已采用", systemImage: "checkmark.circle")
@@ -394,10 +391,10 @@ struct CreativeRevisionInspector: View {
                 }
                 .buttonStyle(.borderedProminent)
                 Text("会读取最新正文开始新一轮；这一轮的试稿和记录仍保留。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .interfaceFont(.caption).foregroundStyle(.secondary)
             } else if session.isReverted {
                 Label("本轮已撤销，候选保留在历史中。", systemImage: "arrow.uturn.backward")
-                    .font(.callout)
+                    .interfaceFont(.callout)
                 Button("从当前场开始新一轮") { onCapture(.scene) }
             } else {
                 if session.branch != nil {
@@ -420,11 +417,11 @@ struct CreativeRevisionInspector: View {
                         Button(session.writingGoal == nil ? "另试一版" : "试另一个走向") { session.tryAnother(settings: settings) }
                         Button("查跨集影响") { session.inspectImpacts(settings: settings) }
                     }
-                    .font(.callout)
+                    .interfaceFont(.callout)
                 }
             }
             if !session.statusMessage.isEmpty && !session.isSending {
-                Text(session.statusMessage).font(.caption).foregroundStyle(.secondary)
+                Text(session.statusMessage).interfaceFont(.caption).foregroundStyle(.secondary)
             }
         }
     }

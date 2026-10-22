@@ -6,6 +6,75 @@ import Testing
 
 @MainActor
 struct ProjectDeliveryExportTests {
+    @Test func theTablesAndWhatIsLeftToSortReachTheWholeSeriesDelivery() throws {
+        let container = try ModelContainer(for: StoryProject.self, StoryEpisode.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let project = StoryProject(title: "新分类整剧交付")
+        container.mainContext.insert(project)
+        // The three tables, and older types still waiting in 待整理.
+        let entries: [(StoryMaterialGroup, WorkshopArea, String)] = [
+            (.premise, .premise, "如果小城每天忘记一个人的名字。"),
+            (.theme, .theme, "信任来自愿意承担记忆的代价。"),
+            (.characters, .characters, "林乔追寻妹妹，同时害怕被遗忘。"),
+            (.antagonism, .conflict, "城主抹去名字，妹妹拒绝姐姐的保护。"),
+            (.plot, .structure, "因为名字消失，林乔偷出名册，最终公开真相。"),
+            (.world, .world, "小城夜禁，钟响后无人获准离开。"),
+            (.episodes, .outline, "第一集林乔发现妹妹的名字不见了。"),
+        ]
+        let bodies = Dictionary(uniqueKeysWithValues: entries.map { ($0.0, $0.2) })
+        var plan = ScreenplayStoryPlan()
+        for (group, area, body) in entries {
+            plan.beats.append(.init(title: group == .characters ? "林乔" : area.title,
+                                    body: body, templateAreaRaw: area.rawValue))
+        }
+        let oldSynopsis = "旧梗概补充：真相公开后，小城恢复记忆。"
+        let oldRelationship = "旧关系补充：姐姐曾替妹妹承担过债务。"
+        let oldTimeline = "旧时间事实：钟声每天九点响起。"
+        let oldInformation = "旧知情事实：城主知道名册的藏处。"
+        for (area, body) in [(WorkshopArea.synopsis, oldSynopsis), (.relationships, oldRelationship),
+                             (.timeline, oldTimeline), (.information, oldInformation)] {
+            plan.beats.append(.init(title: area.title, body: body, templateAreaRaw: area.rawValue))
+        }
+
+        let snapshot = ProjectDeliveryExport.snapshot(project: project, plan: plan, workshop: nil)
+        #expect(snapshot.synopsis.contains(try #require(bodies[.plot])))
+        #expect(snapshot.synopsis.contains(oldSynopsis))
+        #expect(!snapshot.synopsis.contains(oldTimeline))
+        #expect(!snapshot.synopsis.contains(oldInformation))
+        #expect(snapshot.characters.contains(try #require(bodies[.characters])))
+        #expect(snapshot.characters.contains(try #require(bodies[.antagonism])))
+        #expect(snapshot.characters.contains(oldRelationship))
+        #expect(snapshot.names == ["林乔"])
+        for text in bodies.values { #expect(snapshot.board.contains(text)) }
+        #expect(snapshot.board.contains(oldTimeline))
+        #expect(snapshot.board.contains(oldInformation))
+
+        let files = try ProjectDeliveryExport.files(snapshot, includeEmptyEpisodes: false)
+        func comparablePDFText(_ text: String) -> String {
+            // PDFKit can extract compatible CJK glyphs and add layout breaks.
+            // Normalize both sides identically; retain every nonspacing
+            // character, punctuation included, in its original order.
+            text.precomposedStringWithCompatibilityMapping
+                // PDFKit reports this CJK radical glyph for the same printed 见.
+                .replacingOccurrences(of: "⻅", with: "见")
+                .filter { !$0.isWhitespace }
+        }
+        func pdfText(_ part: String) throws -> String {
+            let file = try #require(files.first { $0.name == ManuscriptExport.filename(project.title, part) })
+            let document = try #require(PDFDocument(data: file.data))
+            return comparablePDFText(document.string ?? "")
+        }
+        let synopsisPDF = try pdfText("02-梗概")
+        #expect(synopsisPDF.contains(comparablePDFText(try #require(bodies[.plot]))))
+        #expect(synopsisPDF.contains(comparablePDFText(oldSynopsis)))
+        #expect(!synopsisPDF.contains("尚无情节资料"))
+        let peoplePDF = try pdfText("03-人设")
+        #expect(peoplePDF.contains(comparablePDFText(try #require(bodies[.antagonism]))))
+        #expect(peoplePDF.contains(comparablePDFText(oldRelationship)))
+        let combined = try pdfText("00-整剧合订")
+        for text in bodies.values { #expect(combined.contains(comparablePDFText(text))) }
+    }
+
     @Test func wholeSeriesDeliveryPreservesTimelineOrderFragmentsAndAllEpisodes() throws {
         let container = try ModelContainer(for: StoryProject.self, StoryEpisode.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -78,6 +147,36 @@ struct ProjectDeliveryExportTests {
         project.activeEpisodeID = episode.id; project.screenplayText = ""
         let snapshot = ProjectDeliveryExport.snapshot(project: project, plan: .init(), workshop: nil)
         #expect(snapshot.episodes[0].text.isEmpty)
+    }
+
+    @Test(arguments: ["", "   \n  ", "仅供审阅 REVIEW-ONLY"])
+    func deliveryWatermarkIsOptInAndNeverAddsAWarning(watermark: String) throws {
+        let project = StoryProject(title: "交付水印回归")
+        var plan = ScreenplayStoryPlan()
+        let beat = ScreenplayBeat(title: "第一幕", body: "她推开门，发现失踪多年的信。")
+        plan.beats = [beat]
+        plan.place(beat.id, episode: 1, lane: "beats", start: 1)
+        let snapshot = ProjectDeliveryExport.snapshot(project: project, plan: plan, workshop: nil)
+        let files = try ProjectDeliveryExport.files(snapshot, watermark: watermark)
+        let requested = watermark.trimmingCharacters(in: .whitespacesAndNewlines)
+        for file in files {
+            #expect(file.watermark == requested)
+            let pdf = try #require(PDFDocument(data: file.data))
+            #expect(pdf.pageCount > 0)
+            let text = (pdf.string ?? "").precomposedStringWithCompatibilityMapping
+                .filter { !$0.isWhitespace }
+            #expect(!text.contains("可见水印嵌在页面中"))
+            #expect(!text.contains("不保证无法去除"))
+            #expect(!text.contains("交付水印回归·剧本工作室"))
+            #expect(pdf.documentAttributes?[PDFDocumentAttribute.subjectAttribute] == nil)
+            if !requested.isEmpty {
+                #expect(text.contains("REVIEW-ONLY"))
+            }
+        }
+        if requested.isEmpty, watermark.isEmpty,
+           let outline = files.first(where: { $0.name.contains("01-大纲") }) {
+            Attachment.record(Array(outline.data), named: "unwatermarked-delivery.pdf")
+        }
     }
 
     @Test func invalidPDFDoesNotCreatePartialDelivery() throws {

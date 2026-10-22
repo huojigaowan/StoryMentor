@@ -174,8 +174,6 @@ struct ScreenplaySceneDraftOption: Codable, Identifiable, Hashable {
 }
 
 enum ScreenplayDraftOptionPolicy {
-    static let requiredOptionCount = 3
-
     static func fingerprint(_ value: String) -> String {
         let normalized = value
             .folding(
@@ -193,16 +191,6 @@ enum ScreenplayDraftOptionPolicy {
         return String(hash, radix: 16)
     }
 
-    static func isValidSet(_ options: [ScreenplaySceneDraftOption]) -> Bool {
-        guard options.count == requiredOptionCount,
-              Set(options.map(\.id)).count == requiredOptionCount,
-              Set(options.map { fingerprint($0.fountainText) }).count
-                == requiredOptionCount else {
-            return false
-        }
-        return options.allSatisfy(isValidSceneOption)
-    }
-
     static func applying(
         _ option: ScreenplaySceneDraftOption,
         to screenplayText: String,
@@ -218,21 +206,6 @@ enum ScreenplayDraftOptionPolicy {
             in: screenplayText,
             with: option.fountainText
         )
-    }
-
-    static func isProfessionalSceneText(_ text: String) -> Bool {
-        let scenes = FountainParser.scenes(in: text)
-        guard scenes.count == 1,
-              let scene = scenes.first,
-              !scene.text.contains("[[") else {
-            return false
-        }
-        let visibleBody = FountainParser.paragraphs(in: scene.text)
-            .dropFirst()
-            .contains {
-                !$0.trimmedText.isEmpty && $0.inferredType != .note
-            }
-        return visibleBody
     }
 
     private static func isValidSceneOption(
@@ -668,18 +641,6 @@ extension ScreenplayWorkspaceState {
         memoryLedger = ledger
     }
 
-    func addReviewRound(_ round: ScreenplayReviewRound) {
-        var all = reviewRounds
-        all.insert(round, at: 0)
-        reviewRounds = Array(all.prefix(24))
-    }
-
-    func latestReview(for kind: ScreenplayReviewKind) -> ScreenplayReviewRound? {
-        reviewRounds
-            .filter { $0.kind == kind }
-            .max { $0.createdAt < $1.createdAt }
-    }
-
     var sceneRecords: [ScreenplaySceneRecord] {
         get {
             PersistentPayloadCodec.decode(
@@ -894,44 +855,6 @@ extension ScreenplayWorkspaceState {
         documentElementAssignments = migrated
     }
 
-    func sceneMetadata(at index: Int) -> ScreenplaySceneMetadata {
-        let stableID = sceneRecords.first { $0.order == index }?.id
-        return metadata.first {
-            if let stableID {
-                return $0.sceneID == stableID
-                    || ($0.sceneID == nil && $0.sceneIndex == index)
-            }
-            return $0.sceneIndex == index
-        } ?? ScreenplaySceneMetadata(sceneID: stableID, sceneIndex: index)
-    }
-
-    func updateScene(
-        at index: Int,
-        _ update: (inout ScreenplaySceneMetadata) -> Void
-    ) {
-        var all = metadata
-        let stableID = sceneRecords.first { $0.order == index }?.id
-        var item = all.first {
-            if let stableID {
-                return $0.sceneID == stableID
-                    || ($0.sceneID == nil && $0.sceneIndex == index)
-            }
-            return $0.sceneIndex == index
-        } ?? ScreenplaySceneMetadata(sceneID: stableID, sceneIndex: index)
-        item.sceneID = stableID ?? item.sceneID
-        item.sceneIndex = index
-        update(&item)
-        all.removeAll {
-            if let stableID {
-                return $0.sceneID == stableID
-                    || ($0.sceneID == nil && $0.sceneIndex == index)
-            }
-            return $0.sceneIndex == index
-        }
-        all.append(item)
-        metadata = all.sorted { $0.sceneIndex < $1.sceneIndex }
-    }
-
     /// Reconciles parsed Fountain scenes with persistent scene identities.
     ///
     /// Matching uses exact heading/body fingerprints first, followed by a
@@ -1141,16 +1064,6 @@ extension ScreenplayWorkspaceState {
         generationCompletedScenes = min(max(completed, 0), generationTotalScenes)
         generationCurrentScene = min(max(current, 0), generationTotalScenes)
         generationMessage = message
-        updatedAt = .now
-    }
-
-    func finishGeneration(status: String, message: String) {
-        generationStatus = status
-        generationMessage = message
-        if status == "completed" {
-            generationCompletedScenes = generationTotalScenes
-        }
-        generationFinishedAt = .now
         updatedAt = .now
     }
 }

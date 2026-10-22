@@ -129,6 +129,11 @@ enum ScreenplayElementStyleEditingPolicy {
             style.lineSpacing = fallback.lineSpacing
         }
         style.shortcutKey = style.shortcutKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let hex = style.customColorHex?.trimmingCharacters(in: .whitespacesAndNewlines), !hex.isEmpty {
+            style.customColorHex = hex
+        } else {
+            style.customColorHex = nil
+        }
         return style
     }
 }

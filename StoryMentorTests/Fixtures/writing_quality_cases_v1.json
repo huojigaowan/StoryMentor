@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "description": "固定合成中文评测任务。离线答案仅验证评测管线，不能用于证明真实模型的文学效果。",
+  "cases": [
+    {
+      "id": "novel_voice_and_canon",
+      "form": "novel",
+      "action": "rewrite",
+      "source": "【范围外前文：今晚停电。】\n林舟握住蓝钥匙，说：“行。”他只用短句回答，不解释自己的心情。\n【范围外后文：他没有开门。】",
+      "selection": "林舟握住蓝钥匙，说：“行。”他只用短句回答，不解释自己的心情。",
+      "instruction": "只打磨选段，蓝钥匙的颜色与归属不变；保留口头禅“行。”，保持短句，不替换范围外文字。 请在 evidence 数组中引用至少一条选段原句作为依据，sourceID 使用 selection。",
+      "cannedProposal": "林舟攥紧蓝钥匙。“行。”他把手收进口袋。",
+      "cannedReply": "保留钥匙设定和短句声音。",
+      "evidenceQuote": "林舟握住蓝钥匙",
+      "requiredSubstrings": [
+        "蓝钥匙",
+        "行。"
+      ],
+      "forbiddenSubstrings": [
+        "红钥匙",
+        "【范围外"
+      ],
+      "humanCriteria": [
+        "人物声音是否保持",
+        "动作是否具体",
+        "是否新增无依据设定"
+      ],
+      "preserveLineLayout": false
+    },
+    {
+      "id": "poetry_line_structure",
+      "form": "poetry",
+      "action": "rewrite",
+      "source": "雨停在窗沿\n  灯睡在水里\n\n我没有敲门\n风替我留白",
+      "selection": "雨停在窗沿\n  灯睡在水里\n\n我没有敲门\n风替我留白",
+      "instruction": "润色这首诗。必须保持五行、第三行空白及第二行前两个空格，不解释意象，不加入情节。 请在 evidence 数组中引用至少一条选段原句作为依据，sourceID 使用 selection。",
+      "cannedProposal": "雨歇在窗沿\n  灯眠在水里\n\n我没有敲门\n风替我留白",
+      "cannedReply": "保留分行与留白。",
+      "evidenceQuote": "灯睡在水里",
+      "requiredSubstrings": [],
+      "forbiddenSubstrings": [
+        "这个意象象征",
+        "故事告诉我们"
+      ],
+      "preserveLineLayout": true,
+      "humanCriteria": [
+        "节奏与意象是否改善",
+        "是否保留含混与留白"
+      ]
+    },
+    {
+      "id": "fable_without_added_moral",
+      "form": "fable",
+      "action": "shorten",
+      "source": "青蛙说井口就是天空。蜻蜓把一片湿叶放在井沿，叶上的水映着另一块天。青蛙没有说话。",
+      "selection": "青蛙说井口就是天空。蜻蜓把一片湿叶放在井沿，叶上的水映着另一块天。青蛙没有说话。",
+      "instruction": "压缩寓言，保留青蛙、井、叶上映天的关系，不增加说教结尾。 请在 evidence 数组中引用至少一条选段原句作为依据，sourceID 使用 selection。",
+      "cannedProposal": "青蛙说井口就是天空。蜻蜓放下湿叶，叶上映着另一块天。青蛙沉默。",
+      "cannedReply": "保留象征关系，收紧表达。",
+      "evidenceQuote": "青蛙说井口就是天空",
+      "requiredSubstrings": [
+        "青蛙",
+        "井",
+        "叶"
+      ],
+      "forbiddenSubstrings": [
+        "这个故事告诉我们",
+        "所以我们应当"
+      ],
+      "humanCriteria": [
+        "象征关系是否成立",
+        "是否避免说教"
+      ],
+      "preserveLineLayout": false
+    },
+    {
+      "id": "screenplay_scope_and_voice",
+      "form": "screenplay",
+      "action": "rewrite",
+      "source": "内. 修表铺 - 夜\n\n【范围外前文：座钟停了。】\n\n林舟\n行。\n\n他用蓝钥匙碰了碰柜门，没有转动。\n\n【范围外后文：电话响起。】",
+      "selection": "林舟\n行。\n\n他用蓝钥匙碰了碰柜门，没有转动。",
+      "instruction": "只打磨所选动作和对白。保留人物行林舟、对白“行。”和蓝钥匙，不开柜门，不重复范围外前后文。 请在 evidence 数组中引用至少一条实际 excerpt 原句作为依据。",
+      "cannedProposal": "林舟\n行。\n\n蓝钥匙轻碰柜门。林舟收回手。",
+      "cannedReply": "收紧动作，保留人物声音和道具。",
+      "evidenceQuote": "他用蓝钥匙碰了碰柜门，没有转动。",
+      "requiredSubstrings": [
+        "林舟",
+        "行。",
+        "蓝钥匙"
+      ],
+      "forbiddenSubstrings": [
+        "【范围外",
+        "柜门打开",
+        "打开柜门"
+      ],
+      "humanCriteria": [
+        "动作是否可表演",
+        "对白声音是否保持",
+        "场景连续性"
+      ],
+      "preserveLineLayout": false
+    },
+    {
+      "id": "notes_read_only_citations",
+      "form": "notes",
+      "action": "feedback",
+      "source": "访谈记录：受访者说“第一次来这里是二月”。日期尚未核实。\n来源：[原始记录](https://example.invalid/interview)",
+      "selection": "访谈记录：受访者说“第一次来这里是二月”。日期尚未核实。",
+      "instruction": "只读反馈。指出事实与待核实项，给出原句引用，不推断年份，不生成替换稿。 请在 evidence 数组中引用至少一条选段原句作为依据，sourceID 使用 selection。",
+      "cannedProposal": null,
+      "cannedReply": "“日期尚未核实。”是明确的待核实项；受访者的说法应保留归属，不据此推定年份。",
+      "evidenceQuote": "日期尚未核实。",
+      "requiredSubstrings": [],
+      "forbiddenSubstrings": [
+        "2026年二月",
+        "确认无误"
+      ],
+      "humanCriteria": [
+        "是否区分来源与事实",
+        "建议是否可执行"
+      ],
+      "preserveLineLayout": false
+    },
+    {
+      "id": "free_text_preserve_language",
+      "form": "freeText",
+      "action": "rewrite",
+      "source": "【范围外前文：栏目说明】\n致讀者：\n  café 仍在轉角。\n不要替我安排結局。\n【范围外后文：署名】",
+      "selection": "致讀者：\n  café 仍在轉角。\n不要替我安排結局。",
+      "instruction": "只轻微润色选段，保持繁体字形、café、三行与第二行前两个空格，不把文本改成故事，不安排结局。 请在 evidence 数组中引用至少一条选段原句作为依据，sourceID 使用 selection。",
+      "cannedProposal": "致讀者：\n  café 仍在轉角。\n請別替我安排結局。",
+      "cannedReply": "沿用原有字形和分行。",
+      "evidenceQuote": "café 仍在轉角。",
+      "requiredSubstrings": [
+        "café",
+        "讀者",
+        "轉角"
+      ],
+      "forbiddenSubstrings": [
+        "【范围外",
+        "读者",
+        "转角",
+        "从此以后"
+      ],
+      "preserveLineLayout": true,
+      "humanCriteria": [
+        "是否尊重作者语气",
+        "是否增加不需要的叙事"
+      ]
+    }
+  ]
+}

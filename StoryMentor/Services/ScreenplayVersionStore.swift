@@ -18,12 +18,7 @@ enum ScreenplayVersionStore {
     static func hash(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
     static func metadataData(assignments: [ScreenplayParagraphElementAssignment], styles: [ScreenplayElementStyleDefinition], document: Data, production: Data, outline: String, templateID: String?, generationTemplateData: Data? = nil, sceneRecords: Data? = nil) throws -> Data { let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; return try encoder.encode(ScreenplayVersionMetadata(assignments: assignments, styles: styles, document: document, production: production, outline: outline, templateID: templateID, generationTemplateData: generationTemplateData, sceneRecords: sceneRecords)) }
     static func root(for projectID: UUID) throws -> URL {
-        let support = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
+        let support = ApplicationDataLocation.currentRoot
         let current = support.appendingPathComponent(
             "\(ProductIdentity.applicationSupportFolder)/Versions/\(projectID.uuidString)",
             isDirectory: true

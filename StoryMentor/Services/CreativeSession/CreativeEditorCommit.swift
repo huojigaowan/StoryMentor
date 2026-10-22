@@ -29,7 +29,8 @@ enum CreativeEditorCommit {
         guard let after = checked[project.currentDocumentID],
               let preparedAfter = prepared.resultTexts[project.currentDocumentID],
               after.utf16.elementsEqual(preparedAfter.utf16),
-              FountainParser.finalDraftEditorText(after).utf16.elementsEqual(after.utf16) else {
+              (session.project.currentEpisode?.sourceFormat.preservesLiteralText == true
+                || FountainParser.finalDraftEditorText(after).utf16.elementsEqual(after.utf16)) else {
             throw WorkbenchError.message("正式正文的格式或写入结果与预览不符，未采用本轮。")
         }
         for lock in try TextSpanLockStore.load(store) {
@@ -77,7 +78,9 @@ enum CreativeEditorCommit {
                         if let records = restoration.sceneRecordsData { workspace.sceneRecordsData = records }
                         project.currentEpisode?.adoptedScenesData = restoration.adoptedScenesData ?? Data()
                     } else {
-                        _ = workspace.reconcileScenes(FountainParser.scenes(in: after))
+                        _ = workspace.reconcileScenes(FountainParser.scenes(in: after,
+                            overrides: ScreenplayScenes.headingOverrides(assignments: workspace.documentElementAssignments,
+                                                                         styles: workspace.elementStyles)))
                     }
                     let version = try saveVersion(session, after,
                         reverting ? "正文共创 · 撤回快照" : "正文共创 · 修改快照",

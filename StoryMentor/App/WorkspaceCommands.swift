@@ -20,12 +20,31 @@ struct WorkspaceCommands: Commands {
             .keyboardShortcut("z", modifiers: [.command, .shift])
             .disabled(board.map { !$0.canRedo } ?? false)
         }
-        CommandGroup(before: .toolbar) {
-            ForEach(Array(ScreenplayPlanningMode.allCases.enumerated()), id: \.element.id) { index, mode in
-                Button(mode.displayTitle + "视图") { planning?.setMode(mode) }
-                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
-                    .disabled(planning == nil)
+        if script != nil || planning != nil { screenplayViewMenu }
+        CommandGroup(replacing: .pasteboard) {
+            Button("剪切") {
+                if let board = boardTakingPasteboard, let id = boardCardID(board) { board.cutBeat(id) }
+                else { performEdit("cut:") }
             }
+            .keyboardShortcut("x", modifiers: .command)
+            Button("复制") {
+                if let board = boardTakingPasteboard, let id = boardCardID(board, includingMaterials: true) { board.copyBeat(id) }
+                else { performEdit("copy:") }
+            }
+            .keyboardShortcut("c", modifiers: .command)
+            Button("粘贴") {
+                if let board = boardTakingPasteboard, board.canPasteBeat { board.pasteBeat() }
+                else { performEdit("paste:") }
+            }
+            .keyboardShortcut("v", modifiers: .command)
+            Button("全选") { performEdit("selectAll:") }
+                .keyboardShortcut("a", modifiers: .command)
+        }
+    }
+
+    @CommandsBuilder
+    private var screenplayViewMenu: some Commands {
+        CommandGroup(before: .toolbar) {
             Menu("分屏") {
                 ForEach(ScreenplaySplitAxis.allCases) { axis in
                     Button(axis.title) { planning?.setSplitAxis(axis) }
@@ -78,7 +97,7 @@ struct WorkspaceCommands: Commands {
                 planning?.setOutlineHidden(planning?.outlineHidden != true)
             }
             .keyboardShortcut("m", modifiers: [.command, .shift])
-            .disabled(planning?.mode != .plan)
+            .disabled(true)
             Divider()
             Button(script?.showsRuler == true ? "隐藏标尺" : "显示标尺") {
                 script?.setShowsRuler(script?.showsRuler != true)
@@ -90,65 +109,20 @@ struct WorkspaceCommands: Commands {
             ))
             .keyboardShortcut("j", modifiers: .command)
             .disabled(script == nil)
-            Button("纸张颜色…") { script?.showPaperColors() }
-                .disabled(script == nil)
-            Button("恢复白纸") { script?.resetPaperToWhite() }
-                .disabled(script == nil || script?.paperIsWhite == true)
-            Divider()
-            Button("放大") { script?.setZoom((script?.zoom ?? 1) + 0.25) }
-                .keyboardShortcut("+", modifiers: .command)
-                .disabled(script == nil || (script?.zoom ?? 1) >= 3)
-            Button("缩小") { script?.setZoom((script?.zoom ?? 1) - 0.25) }
-                .keyboardShortcut("-", modifiers: .command)
-                .disabled(script == nil || (script?.zoom ?? 1) <= 0.5)
-            Divider()
-            ForEach([0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3], id: \.self) { value in
-                Toggle("\(Int(value * 100))%", isOn: Binding(
-                    get: { abs((script?.zoom ?? 1) - value) < 0.01 && script?.fitsWidth == false },
-                    set: { if $0 { script?.setZoom(value) } }
-                ))
-            }
-            .disabled(script == nil)
-            Toggle("剧本适合窗口宽度", isOn: Binding(
-                get: { script?.fitsWidth ?? false },
-                set: { script?.setFitsWidth($0) }
-            ))
-            .disabled(script == nil)
-        }
-        CommandGroup(replacing: .pasteboard) {
-            Button("剪切") {
-                if let board = boardTakingPasteboard, let id = boardCardID(board) { board.cutBeat(id) }
-                else { performEdit("cut:") }
-            }
-            .keyboardShortcut("x", modifiers: .command)
-            Button("复制") {
-                if let board = boardTakingPasteboard, let id = boardCardID(board) { board.copyBeat(id) }
-                else { performEdit("copy:") }
-            }
-            .keyboardShortcut("c", modifiers: .command)
-            Button("粘贴") {
-                if let board = boardTakingPasteboard, board.canPasteBeat { board.pasteBeat() }
-                else { performEdit("paste:") }
-            }
-            .keyboardShortcut("v", modifiers: .command)
-            Button("全选") { performEdit("selectAll:") }
-                .keyboardShortcut("a", modifiers: .command)
         }
     }
 
     /// On the 节拍板 with no words being edited, cut, copy and paste act on
     /// cards, as on Final Draft's board.
     private var boardTakingPasteboard: ScreenplayPlanningController? {
-        guard let board, planning?.mode == .plan else { return nil }
-        if let text = NSApp.keyWindow?.firstResponder as? NSTextView, !(text is ScreenplayPaperTextView) { return nil }
-        return board
+        nil
     }
 
-    /// The picked card, if it is one of the board's own; a 资料 entry is cut
-    /// and pasted on the 资料 page.
-    private func boardCardID(_ board: ScreenplayPlanningController) -> UUID? {
+    /// The picked card. A 资料 card is copied but never cut: pasted, it
+    /// comes back as a plain card, and the entry would be gone.
+    private func boardCardID(_ board: ScreenplayPlanningController, includingMaterials: Bool = false) -> UUID? {
         guard let id = board.selectedBeatID,
-              board.plan.beats.contains(where: { $0.id == id && $0.templateArea == nil }) else { return nil }
+              board.plan.beats.contains(where: { $0.id == id && (includingMaterials || $0.templateArea == nil) }) else { return nil }
         return id
     }
 

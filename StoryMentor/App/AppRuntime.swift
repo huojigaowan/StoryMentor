@@ -2,12 +2,14 @@ import Foundation
 
 nonisolated enum AppRuntime {
     static var usesIsolatedData: Bool {
-        #if DEBUG
         let env = ProcessInfo.processInfo.environment
-        return CommandLine.arguments.contains("--ui-preview-data")
-            || env["XCTestConfigurationFilePath"] != nil
+        // Release benchmark hosts must stay away from the author's database.
+        if env["XCTestConfigurationFilePath"] != nil
             || env["XCTestBundlePath"] != nil
-            || env["XCTestSessionIdentifier"] != nil
+            || env["XCTestSessionIdentifier"] != nil { return true }
+        #if DEBUG
+        return CommandLine.arguments.contains("--ui-preview-data")
+            || Bundle.main.bundleIdentifier == "com.liuyicheng.StoryMentor.preview"
         #else
         return false
         #endif

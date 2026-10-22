@@ -95,6 +95,57 @@ struct ScreenplayElementEditingTests {
         #expect(fixture.paintedStyle(at: 0) == ScreenplayElementStyleID.action)
     }
 
+    /// 角色改名、全部替换：几处替换是一次编辑、一次撤销。只换名字那几个字，人物行的手动指定跟着新名字走，
+    /// 没有指定的段落不会沾上第一段的元素指定。
+    @Test func severalReplacementsAreOneUndoAndKeepEachParagraphsAssignment() throws {
+        let text = "内. 房间 - 夜\n\n林岚\n你好。\n\n林岚\n再见。"
+        let assignments = [
+            ScreenplayParagraphElementAssignment(paragraphIndex: 0, elementStyleID: ScreenplayElementStyleID.sceneHeading,
+                                                 textFingerprint: "内. 房间 - 夜"),
+            ScreenplayParagraphElementAssignment(paragraphIndex: 2, elementStyleID: ScreenplayElementStyleID.character,
+                                                 textFingerprint: "林岚"),
+            ScreenplayParagraphElementAssignment(paragraphIndex: 5, elementStyleID: ScreenplayElementStyleID.character,
+                                                 textFingerprint: "林岚")
+        ]
+        let fixture = ElementEditorFixture(text: text, assignments: assignments)
+        let value = text as NSString
+        let first = value.range(of: "林岚")
+        let second = value.range(of: "林岚", range: NSRange(location: NSMaxRange(first), length: value.length - NSMaxRange(first)))
+        let edits = [first, second].map { ScreenplayTextReplacement(range: $0, replacement: "林溪") }
+        #expect(fixture.coordinator.replace(edits, actionName: "角色改名"))
+        #expect(fixture.view.string == "内. 房间 - 夜\n\n林溪\n你好。\n\n林溪\n再见。")
+        let byIndex = Dictionary(fixture.state.assignments.map { ($0.paragraphIndex, $0) }, uniquingKeysWith: { first, _ in first })
+        #expect(byIndex[2]?.elementStyleID == ScreenplayElementStyleID.character)
+        #expect(byIndex[2]?.textFingerprint == "林溪")
+        #expect(byIndex[5]?.elementStyleID == ScreenplayElementStyleID.character)
+        #expect(byIndex[3] == nil)
+        #expect(byIndex[6] == nil)
+        #expect(fixture.coordinator.screenplayUndoManager.undoActionName == "角色改名")
+        fixture.coordinator.screenplayUndoManager.undo()
+        #expect(fixture.view.string == text)
+    }
+
+    @Test func overlappingReplacementsAreRefusedWithoutTouchingTheText() {
+        let fixture = ElementEditorFixture(text: "第一行。\n第二行。")
+        let edits = [ScreenplayTextReplacement(range: NSRange(location: 0, length: 3), replacement: "甲"),
+                     ScreenplayTextReplacement(range: NSRange(location: 2, length: 2), replacement: "乙")]
+        #expect(!fixture.coordinator.replace(edits, actionName: "替换"))
+        #expect(fixture.view.string == "第一行。\n第二行。")
+    }
+
+    @Test func replacingTheWholeDocumentOnlyRewritesTheChangedStretch() throws {
+        let text = "内. 房间 - 夜\n\n她坐下。\n\n他走了。"
+        let heading = ScreenplayParagraphElementAssignment(paragraphIndex: 0, elementStyleID: ScreenplayElementStyleID.sceneHeading,
+                                                           textFingerprint: "内. 房间 - 夜")
+        let fixture = ElementEditorFixture(text: text, assignments: [heading])
+        let changed = "内. 房间 - 夜\n\n她站起来。\n\n他走了。"
+        let edit = try #require(ScreenplayTextReplacement.difference(from: text, to: changed))
+        #expect(fixture.coordinator.replace([edit], actionName: "拒绝更改"))
+        #expect(fixture.view.string == changed)
+        // 只有作者原来那条场景标题的指定，改动的段落没有沾上它。
+        #expect(fixture.state.assignments.map(\.elementStyleID) == [ScreenplayElementStyleID.sceneHeading])
+    }
+
     @Test func changedFormatSurvivesSavingAndReopeningTheDocument() throws {
         let fixture = ElementEditorFixture(text: "第一行动作。\n中间这一行。\n最后一行动作。")
         let range = fixture.coordinator.paragraphCache.snapshots[1].utf16Range

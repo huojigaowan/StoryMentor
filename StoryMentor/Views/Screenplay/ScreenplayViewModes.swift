@@ -1,62 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// 分屏的第二栏：同一集正文的只读参考，排版与打印用的元素样式一致。
-struct ScreenplayReferencePane: View {
-    let session: ScreenplayStudioSession
-
-    var body: some View {
-        GeometryReader { _ in
-            VStack(spacing: 0) {
-                HStack {
-                    Text("参考（只读）").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                Divider()
-                ScreenplayReadOnlyText(attributed: ScreenplayPrintRenderer.previewText(
-                    text: session.text,
-                    assignments: session.paragraphAssignments,
-                    styles: session.workspace.elementStyles,
-                    width: 612
-                ))
-            }
-        }
-    }
-}
-
-/// 只读的富文本视图：用来放参考正文，不接受输入。
-struct ScreenplayReadOnlyText: NSViewRepresentable {
-    let attributed: NSAttributedString
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = .textBackgroundColor
-        let text = NSTextView()
-        text.isEditable = false
-        text.isSelectable = true
-        text.drawsBackground = true
-        text.backgroundColor = .textBackgroundColor
-        text.textContainerInset = NSSize(width: 24, height: 24)
-        text.isVerticallyResizable = true
-        text.isHorizontallyResizable = false
-        text.autoresizingMask = [.width]
-        text.textContainer?.widthTracksTextView = true
-        text.textStorage?.setAttributedString(attributed)
-        scroll.documentView = text
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let text = scroll.documentView as? NSTextView,
-              text.textStorage?.isEqual(to: attributed) != true else { return }
-        text.textStorage?.setAttributedString(attributed)
-    }
-}
-
 /// 场景视图与索引卡视图：每场一行或一张卡，显示场景标题、地点、人物和梗概。
 /// 只读，点一场就回到正文，光标落在那一场的开头。
 struct ScreenplayOverviewView: View {
@@ -102,10 +46,10 @@ struct ScreenplayOverviewView: View {
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("第\(scene.number)场　\(scene.hasHeading ? scene.heading : "（未建立场景标题）")")
-                    .font(.headline)
+                    .interfaceFont(.headline)
                     .foregroundStyle(.primary)
                 Text(detail(scene))
-                    .font(.caption)
+                    .interfaceFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
@@ -121,12 +65,12 @@ struct ScreenplayOverviewView: View {
             open(scene)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                Text("第\(scene.number)场").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text(scene.hasHeading ? scene.heading : "（未建立场景标题）").font(.headline).lineLimit(2)
-                Text(summary(scene)).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+                Text("第\(scene.number)场").interfaceFont(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(scene.hasHeading ? scene.heading : "（未建立场景标题）").interfaceFont(.headline).lineLimit(2)
+                Text(summary(scene)).interfaceFont(.callout).foregroundStyle(.secondary).lineLimit(4)
                 Spacer(minLength: 0)
                 Text(ScreenplayReports.speakers(in: scene.paragraphs).joined(separator: "、"))
-                    .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                    .interfaceFont(.caption).foregroundStyle(.tertiary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
             .padding(12)

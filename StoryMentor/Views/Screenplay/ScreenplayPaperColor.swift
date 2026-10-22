@@ -1,21 +1,23 @@
 import AppKit
 import SwiftUI
 
-/// The colour of the 正文 paper on screen. The author picks it in the macOS
-/// colour panel, once for the whole app. Only the screen changes: PDF export
-/// draws no background, so every export is white whatever is chosen here.
-/// The ink stays the document's dark text colour, on a dark paper too.
+/// The 正文 paper on screen, from the 文库's theme (视图 › 主题): its
+/// background is the paper, and its text colour the ink while the document
+/// keeps the default black ink. The light or dark version follows the
+/// window, unless 总是使用浅色主题. Only the screen changes: PDF export
+/// draws no background and keeps the document's ink, so every export is
+/// white whatever theme is chosen.
 struct ScreenplayPaperColor: Equatable {
-    /// "#RRGGBB"; empty until the author picks a colour.
-    static let storageKey = "storymentor.paper.color"
-    /// Where the previous version kept its preset papers (mist, warm, …).
-    static let legacyThemeKey = "storymentor.paper.theme"
     static let white = ScreenplayPaperColor(red: 255, green: 255, blue: 255)
 
     /// sRGB, 0…255 each; the paper is always opaque.
     let red: Int
     let green: Int
     let blue: Int
+    /// The theme's text colour, “#RRGGBB”; nil leaves the document's ink.
+    var inkHex: String?
+    /// 插入点: the ink, or the system accent.
+    var caretUsesInk = false
 
     init(red: Int, green: Int, blue: Int) {
         self.red = min(255, max(0, red))
@@ -23,8 +25,8 @@ struct ScreenplayPaperColor: Equatable {
         self.blue = min(255, max(0, blue))
     }
 
-    /// A colour from the panel, made opaque sRGB. nil when it has no RGB
-    /// values to give (a pattern image, for one).
+    /// A colour made opaque sRGB. nil when it has no RGB values to give (a
+    /// pattern image, for one).
     init?(_ color: NSColor) {
         guard let rgb = color.usingColorSpace(.sRGB) else { return nil }
         func byte(_ value: CGFloat) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
@@ -38,29 +40,40 @@ struct ScreenplayPaperColor: Equatable {
         self.init(red: value >> 16 & 0xFF, green: value >> 8 & 0xFF, blue: value & 0xFF)
     }
 
-    var hex: String { String(format: "#%02X%02X%02X", red, green, blue) }
-
-    /// The paper to show: the stored colour. Before the author has picked
-    /// one, a tint chosen among the previous version's presets stays as it
-    /// was, so the screen does not change by itself; otherwise white.
-    static func resolve(stored: String, legacyTheme: String) -> ScreenplayPaperColor {
-        ScreenplayPaperColor(hex: stored) ?? legacyPresets[legacyTheme] ?? .white
+    /// The page of a theme, light or dark.
+    static func theme(_ theme: EditorTheme, dark: Bool) -> ScreenplayPaperColor {
+        let palette = theme.palette(dark: dark)
+        var paper = ScreenplayPaperColor(palette.background) ?? .white
+        paper.inkHex = ScreenplayPaperColor(palette.text)?.hex
+        return paper
     }
 
-    private static let legacyPresets: [String: ScreenplayPaperColor] = [
-        "mist": ScreenplayPaperColor(red: 226, green: 234, blue: 241),
-        "warm": ScreenplayPaperColor(red: 231, green: 227, blue: 216),
-        "celadon": ScreenplayPaperColor(red: 222, green: 233, blue: 220),
-        "gray": ScreenplayPaperColor(red: 229, green: 229, blue: 227),
-    ]
+    var hex: String { String(format: "#%02X%02X%02X", red, green, blue) }
 
-    var isWhite: Bool { self == .white }
+    var isWhite: Bool { red == 255 && green == 255 && blue == 255 }
 
     var paper: NSColor {
         NSColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: 1)
     }
 
     var swatch: Color { Color(nsColor: paper) }
+
+    /// The theme's ink, when it has one.
+    var ink: NSColor? { inkHex.flatMap(ScreenplayPaperColor.init(hex:))?.paper }
+
+    /// What the text is written in: the theme's ink while the document keeps
+    /// the default black, else the document's own colour.
+    func ink(for documentHex: String) -> NSColor {
+        if let ink, Self.isDefaultInk(documentHex) { return ink }
+        return NSColor(studioHex: documentHex) ?? ink ?? ScreenplayEditorPalette.primaryText
+    }
+
+    static func isDefaultInk(_ hex: String) -> Bool {
+        let digits = hex.trimmingCharacters(in: .whitespaces).uppercased()
+        return digits.isEmpty || digits == "#000000" || digits == "000000"
+    }
+
+    var caret: NSColor { caretUsesInk ? (ink ?? ScreenplayEditorPalette.primaryText) : .controlAccentColor }
 
     /// The faint rule where one page ends.
     var pageRule: NSColor { tint.withAlphaComponent(0.28) }
@@ -85,68 +98,5 @@ struct ScreenplayPaperColor: Equatable {
         let toward: CGFloat = isDark ? 1 : 0
         func mix(_ value: Int) -> CGFloat { CGFloat(value) / 255 * 0.55 + toward * 0.45 }
         return NSColor(srgbRed: mix(red), green: mix(green), blue: mix(blue), alpha: 1)
-    }
-}
-
-/// The macOS colour panel, working for the paper. While it is open from here
-/// every colour picked in it goes to the paper. AppKit also ties the panel to
-/// the focused text, both ways, and the papers cut both: the picked colour
-/// reaches the text as well (`changeColor`, ignored by the script and 资料
-/// papers), and moving the caret loads the ink into the panel
-/// (`updateFontPanel`, skipped by the script paper while the panel is here;
-/// otherwise the paper turns the colour of the ink).
-@MainActor
-final class ScreenplayPaperColorPanel: NSObject {
-    static let shared = ScreenplayPaperColorPanel()
-
-    private var apply: ((ScreenplayPaperColor) -> Void)?
-    private var closeObserver: NSObjectProtocol?
-
-    /// The panel is open for the paper.
-    var isAttached: Bool { apply != nil }
-
-    func show(current: ScreenplayPaperColor, apply: @escaping (ScreenplayPaperColor) -> Void) {
-        let panel = NSColorPanel.shared
-        panel.showsAlpha = false
-        panel.isContinuous = true
-        // macOS would bring the panel back at the next launch, open but no
-        // longer working for the paper.
-        panel.isRestorable = false
-        self.apply = apply
-        panel.setTarget(self)
-        panel.setAction(#selector(panelColorDidChange(_:)))
-        // Open on the paper as it is. Setting the colour sends it on, so
-        // only when the panel shows something else.
-        if ScreenplayPaperColor(panel.color) != current { panel.color = current.paper }
-        if closeObserver == nil {
-            closeObserver = NotificationCenter.default.addObserver(
-                forName: NSWindow.willCloseNotification, object: panel, queue: .main
-            ) { _ in
-                MainActor.assumeIsolated { ScreenplayPaperColorPanel.shared.release() }
-            }
-        }
-        panel.orderFront(nil)
-    }
-
-    /// The paper changed elsewhere (恢复白纸) while the panel is open: show
-    /// that, so the next touch in the panel starts from it.
-    func follow(_ color: ScreenplayPaperColor) {
-        let panel = NSColorPanel.shared
-        guard isAttached, ScreenplayPaperColor(panel.color) != color else { return }
-        panel.color = color.paper
-    }
-
-    @objc private func panelColorDidChange(_ sender: NSColorPanel) {
-        guard let color = ScreenplayPaperColor(sender.color) else { return }
-        apply?(color)
-    }
-
-    /// Closed: the panel goes back to its usual set-up.
-    private func release() {
-        guard isAttached else { return }
-        let panel = NSColorPanel.shared
-        panel.setTarget(nil)
-        panel.setAction(nil)
-        apply = nil
     }
 }

@@ -31,9 +31,9 @@ struct ScriptPasteConvertSheet: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("粘贴并转换为 Final Draft 标准剧本")
-                        .font(.title2.weight(.bold))
+                        .interfaceFont(.title2.weight(.bold))
                     Text("支持任意文本：小说体、大纲体、中英混排短剧、不规范草稿或带时间码的文本。")
-                        .font(.callout)
+                        .interfaceFont(.callout)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -51,7 +51,7 @@ struct ScriptPasteConvertSheet: View {
 
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $pastedText)
-                    .font(.system(.body, design: .monospaced))
+                    .interfaceFont(.system(.body, design: .monospaced))
                     .scrollContentBackground(.hidden)
                     .background(Color(nsColor: .textBackgroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -61,7 +61,7 @@ struct ScriptPasteConvertSheet: View {
                     )
                 if pastedText.isEmpty {
                     Text("在此粘贴任意剧本文本…\n\n例如：\n内. 宴会大厅 - 夜\nSERAPHINA 哭喊着冲进大厅。\nALPHA: 必须严惩凶手！\n（哭着）\n“我没有碰过她！”")
-                        .font(.system(.body, design: .monospaced))
+                        .interfaceFont(.system(.body, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .padding(8)
                         .allowsHitTesting(false)
@@ -71,17 +71,17 @@ struct ScriptPasteConvertSheet: View {
 
             HStack {
                 Label("\(pastedText.count) 字符 · \(lineCount) 段落", systemImage: "doc.text")
-                    .font(.caption)
+                    .interfaceFont(.caption)
                     .foregroundStyle(.secondary)
 
                 Spacer()
 
                 if hasAPIKey {
                     Toggle("DeepSeek 结构化识别", isOn: $useAIIfAvailable)
-                        .font(.caption)
+                        .interfaceFont(.caption)
                 } else {
                     Text("未配置 API Key，将使用本地快速规则引擎")
-                        .font(.caption)
+                        .interfaceFont(.caption)
                         .foregroundStyle(.secondary)
                 }
             }

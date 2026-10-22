@@ -53,9 +53,9 @@ struct ScreenplayToolsTests {
         #expect(matches.count == 1)
     }
 
-    @Test func renameChangesOnlyCueLinesIncludingMarkersAndExtensions() {
+    @Test func renameChangesEveryPlaceIncludingMarkersAndExtensions() {
         let text = """
-        内. 房间 - 夜
+        内. 林岚家 - 夜
 
         林岚
         你好。
@@ -64,12 +64,67 @@ struct ScreenplayToolsTests {
         画外音。
 
         林岚把信放下。
+
+        陈默
+        林岚，等等。
         """
         let result = ScreenplayCharacterRenamer.rename("林岚", to: "林溪", in: text, paragraphs: paragraphs(text))
-        #expect(result.count == 2)
+        #expect(result.count == 5)
+        #expect(result.text.contains("内. 林溪家 - 夜"))
         #expect(result.text.contains("林溪\n你好。"))
         #expect(result.text.contains("@林溪 (V.O.)"))
-        #expect(result.text.contains("林岚把信放下。"))
+        #expect(result.text.contains("林溪把信放下。"))
+        #expect(result.text.contains("林溪，等等。"))
+        #expect(!result.text.contains("林岚"))
+    }
+
+    @Test func renameLeavesLongerCharacterNamesWhole() {
+        let text = """
+        内. 房间 - 夜
+
+        李明
+        我先走了。
+
+        李明亮
+        李明，你等等。李明亮也去。
+        """
+        let speakers = ScreenplayReports.speakers(in: paragraphs(text))
+        let result = ScreenplayCharacterRenamer.rename("李明", to: "张三", in: text, paragraphs: paragraphs(text),
+                                                       protecting: speakers)
+        #expect(result.count == 2)
+        #expect(result.text.contains("张三\n我先走了。"))
+        #expect(result.text.contains("李明亮\n张三，你等等。李明亮也去。"))
+    }
+
+    @Test func singleCharacterNamesChangeOnlyOnCueLines() {
+        let text = """
+        内. 房间 - 夜
+
+        明
+        明天见。
+
+        明（画外音）
+        天很明亮。
+        """
+        let result = ScreenplayCharacterRenamer.rename("明", to: "亮", in: text, paragraphs: paragraphs(text))
+        #expect(result.count == 2)
+        #expect(result.text.contains("亮\n明天见。"))
+        #expect(result.text.contains("亮（画外音）\n天很明亮。"))
+    }
+
+    @Test func englishNamesMatchWholeWordsAndFollowEachPlacesCase() {
+        let text = """
+        INT. ROOM - NIGHT
+
+        WILL
+        I will go. Willa stays.
+
+        Will leaves. Will's coat stays.
+        """
+        let result = ScreenplayCharacterRenamer.rename("WILL", to: "Bob", in: text, paragraphs: paragraphs(text))
+        #expect(result.count == 3)
+        #expect(result.text.contains("BOB\nI will go. Willa stays."))
+        #expect(result.text.contains("Bob leaves. Bob's coat stays."))
     }
 
     @Test func caseTransformsApplyToLatinText() {

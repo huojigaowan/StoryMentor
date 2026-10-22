@@ -5,8 +5,7 @@ import SwiftData
 import Testing
 @testable import StoryMentor
 
-/// The 正文 paper colour is the author's pick in the macOS colour panel; PDF
-/// export stays white.
+/// The 正文 paper and ink follow the 文库's theme; PDF export stays white.
 @MainActor
 struct PaperColorTests {
     private func components(_ color: NSColor) -> (red: CGFloat, green: CGFloat, blue: CGFloat) {
@@ -19,36 +18,56 @@ struct PaperColorTests {
         return abs(a.red - b.red) <= tolerance && abs(a.green - b.green) <= tolerance && abs(a.blue - b.blue) <= tolerance
     }
 
-    @Test func theStoredColourRoundTripsAndAnOldPresetCarriesOver() {
-        let blue = ScreenplayPaperColor(hex: "#DDE8F3")
-        #expect(blue == ScreenplayPaperColor(red: 0xDD, green: 0xE8, blue: 0xF3))
-        #expect(blue?.hex == "#DDE8F3")
-        #expect(ScreenplayPaperColor(hex: "dde8f3") == blue)
-        for bad in ["", "#FFF", "#GGGGGG", "+FFFFF", "#DDE8F3FF"] {
-            #expect(ScreenplayPaperColor(hex: bad) == nil, "\(bad)")
+    @Test func thePaperAndInkComeFromTheLibraryTheme() throws {
+        for theme in EditorTheme.builtIn {
+            for dark in [false, true] {
+                let palette = theme.palette(dark: dark)
+                let paper = ScreenplayPaperColor.theme(theme, dark: dark)
+                #expect(close(paper.paper, palette.background), "\(theme.title) \(dark)")
+                let ink = try #require(paper.ink)
+                #expect(close(ink, palette.text), "\(theme.title) \(dark) ink")
+            }
         }
-        // Never picked: white, or the old preset the author had chosen, unchanged.
-        #expect(ScreenplayPaperColor.resolve(stored: "", legacyTheme: "") == .white)
-        #expect(ScreenplayPaperColor.resolve(stored: "", legacyTheme: "white") == .white)
-        #expect(ScreenplayPaperColor.resolve(stored: "", legacyTheme: "warm") == ScreenplayPaperColor(red: 231, green: 227, blue: 216))
-        #expect(ScreenplayPaperColor.resolve(stored: "", legacyTheme: "mist") == ScreenplayPaperColor(red: 226, green: 234, blue: 241))
-        // A pick replaces the preset for good, white included.
-        #expect(ScreenplayPaperColor.resolve(stored: "#203040", legacyTheme: "warm") == ScreenplayPaperColor(hex: "#203040"))
-        #expect(ScreenplayPaperColor.resolve(stored: "#FFFFFF", legacyTheme: "warm") == .white)
-        #expect(ScreenplayPaperColor.resolve(stored: "garbage", legacyTheme: "") == .white)
+        #expect(ScreenplayPaperColor.theme(.d26, dark: false) .isWhite)
+        #expect(ScreenplayPaperColor.theme(.solarized, dark: false).hex == "#FEF7E3")
+        let night = ScreenplayPaperColor.theme(.d26, dark: true)
+        #expect(night.hex == "#202126")
+        #expect(night.isDark)
+        #expect(night.inkHex == "#E9E8EA")
     }
 
-    @Test func aColourFromThePanelBecomesOpaqueSRGB() throws {
+    /// A document still in the default black takes the theme's ink, so the
+    /// text reads on a dark page; an ink the author chose stays.
+    @Test func theInkFollowsTheThemeOnlyWhileTheDocumentKeepsBlack() throws {
+        let night = ScreenplayPaperColor.theme(.d26, dark: true)
+        let themed = try #require(night.ink)
+        for black in ["#000000", "000000", " #000000 ", ""] {
+            #expect(close(night.ink(for: black), themed), "\(black)")
+        }
+        #expect(close(night.ink(for: "#3355AA"), NSColor(srgbRed: 0x33 / 255, green: 0x55 / 255, blue: 0xAA / 255, alpha: 1)))
+        // Without a theme ink the document's colour is used as it is.
+        #expect(close(ScreenplayPaperColor.white.ink(for: "#000000"), .black))
+        #expect(close(night.caret, .controlAccentColor))
+        var follows = night
+        follows.caretUsesInk = true
+        #expect(close(follows.caret, themed))
+    }
+
+    @Test func aColourBecomesOpaqueSRGB() throws {
         let picked = try #require(ScreenplayPaperColor(NSColor(displayP3Red: 0.8, green: 0.9, blue: 1, alpha: 0.4)))
         #expect(picked.paper.alphaComponent == 1)
         #expect(close(picked.paper, NSColor(displayP3Red: 0.8, green: 0.9, blue: 1, alpha: 1), within: 0.01))
         #expect(ScreenplayPaperColor(NSColor(white: 1, alpha: 1)) == .white)
         #expect(ScreenplayPaperColor(NSColor(patternImage: NSImage(size: NSSize(width: 2, height: 2)))) == nil)
+        for bad in ["", "#FFF", "#GGGGGG", "+FFFFF", "#DDE8F3FF"] {
+            #expect(ScreenplayPaperColor(hex: bad) == nil, "\(bad)")
+        }
     }
 
     @Test func theRuleAndOutlineShowOnLightAndDarkPaper() {
-        let papers = [ScreenplayPaperColor.white, ScreenplayPaperColor(red: 226, green: 234, blue: 241),
-                      ScreenplayPaperColor(red: 30, green: 58, blue: 95), ScreenplayPaperColor(red: 0, green: 0, blue: 0)]
+        let papers = EditorTheme.builtIn.flatMap { theme in
+            [ScreenplayPaperColor.theme(theme, dark: false), ScreenplayPaperColor.theme(theme, dark: true)]
+        } + [ScreenplayPaperColor(red: 0, green: 0, blue: 0)]
         for paper in papers {
             for line in [paper.pageRule, paper.pageBorder] {
                 let rgb = line.usingColorSpace(.sRGB) ?? line
@@ -73,8 +92,8 @@ struct PaperColorTests {
         view.string = "内. 茶馆 - 日\n\n掌柜擦着桌子。"
         view.frame = frame
         view.layoutSubtreeIfNeeded()
-        let papers = [ScreenplayPaperColor(red: 0xDD, green: 0xE8, blue: 0xF3), ScreenplayPaperColor(red: 0xF3, green: 0xE9, blue: 0xD2),
-                      .white, ScreenplayPaperColor(red: 0x1E, green: 0x3A, blue: 0x5F)]
+        let papers = [ScreenplayPaperColor.theme(.solarized, dark: false), ScreenplayPaperColor.theme(.simple, dark: false),
+                      .white, ScreenplayPaperColor.theme(.solarized, dark: true)]
         for color in papers {
             view.paperColor = color
             #expect(view.backgroundColor == color.paper)
@@ -94,15 +113,15 @@ struct PaperColorTests {
         }
     }
 
-    @Test func pdfExportStaysWhiteWhicheverPaperIsChosen() throws {
+    @Test func pdfExportStaysWhiteWhicheverThemeIsChosen() throws {
         // The store the app's own views read while it hosts the tests.
         let store = try #require(UserDefaults(suiteName: "com.liuyicheng.StoryMentor.menu-preview"))
-        let key = ScreenplayPaperColor.storageKey
+        let key = EditorPreferences.themeKey
         let saved = store.object(forKey: key)
         defer {
             if let saved { store.set(saved, forKey: key) } else { store.removeObject(forKey: key) }
         }
-        store.set("#1E3A5F", forKey: key)
+        store.set(EditorTheme.solarized.id, forKey: key)
 
         let container = try ModelContainer(for: StoryProject.self, StoryEpisode.self, ScreenplayWorkspaceState.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -128,11 +147,11 @@ struct PaperColorTests {
         }
     }
 
-    /// What is picked in the panel goes to the paper, and nothing else moves.
-    /// AppKit sends the colour to the focused text too, and loads the ink
-    /// under the caret into the panel; either would paint the selected lines
-    /// or turn the paper the colour of the text.
-    @Test func theColourPanelPaintsThePaperNotTheText() throws {
+    /// A colour picked for a theme in 设置 goes to the colour well only.
+    /// AppKit sends it to the focused text too, and loads the ink under the
+    /// caret into the panel; either would paint the selected lines or turn
+    /// the colour being edited into the colour of the text.
+    @Test func aThemeColourPickedInSettingsTouchesNeitherTheScriptNorTheSheet() throws {
         let frame = NSRect(x: 0, y: 0, width: 720, height: 480)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -149,13 +168,8 @@ struct PaperColorTests {
             panel.close()
             window.close()
         }
-
-        var picked: [String] = []
-        ScreenplayPaperColorPanel.shared.show(current: .white) { picked.append($0.hex) }
-        #expect(ScreenplayPaperColorPanel.shared.isAttached)
-        #expect(!panel.showsAlpha)
+        panel.orderFront(nil)
         panel.color = NSColor(srgbRed: 0.8, green: 0.9, blue: 1, alpha: 1)
-        #expect(picked.last == "#CCE6FF")
 
         view.changeColor(panel)
         let ink = try #require(view.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
@@ -164,15 +178,16 @@ struct PaperColorTests {
 
         view.setSelectedRange(NSRange(location: 2, length: 0))
         view.updateFontPanel()
-        #expect(picked.last == "#CCE6FF", "the paper took \(picked.last ?? "nothing")")
-        #expect(ScreenplayPaperColor(panel.color)?.hex == "#CCE6FF")
+        #expect(close(panel.color, NSColor(srgbRed: 0.8, green: 0.9, blue: 1, alpha: 1)), "the panel took \(panel.color)")
 
-        // Closed: the panel goes back to its usual set-up; the paper stops following it.
-        panel.close()
-        #expect(!ScreenplayPaperColorPanel.shared.isAttached)
-        let count = picked.count
-        panel.color = .systemRed
-        #expect(picked.count == count)
+        // The 文库 sheet keeps the theme's colours too.
+        let sheet = LibraryTextView.make()
+        sheet.string = "# 雨夜"
+        sheet.textStorage?.addAttribute(.foregroundColor, value: NSColor.black, range: NSRange(location: 0, length: 4))
+        sheet.setSelectedRange(NSRange(location: 0, length: 4))
+        sheet.changeColor(panel)
+        let sheetInk = try #require(sheet.textStorage?.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? NSColor)
+        #expect(close(sheetInk, .black), "the sheet took \(sheetInk)")
     }
 
     /// 并排 can leave a 资料 entry in focus while the paper colour is picked;

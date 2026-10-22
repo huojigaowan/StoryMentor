@@ -6,6 +6,31 @@ import Testing
 /// Importing a script to rework reads it into 资料 and leaves 正文 alone.
 @MainActor
 struct ScriptMaterialImportTests {
+    @Test func sevenCategoryHeadingsImportWithoutMergingIndividualCharacters() {
+        let source = """
+        # 故事前提／戏剧前提
+        如果记忆可以买卖，一个失忆的侦探会怎样找回女儿？
+        # 主题／控制观念
+        真诚带来信任，因为她放弃了用谎言控制他人。
+        # 核心人物与欲望脊柱
+        1. 林乔：侦探，想找回女儿，却不敢相信他人。
+        2. 陈默：医生，想保住自己的诊所。
+        # 对抗力量与人物网
+        医生封锁线索，侦探依赖医生，双方互相牵制。
+        # 戏剧结构与因果事件链
+        因为她卖掉记忆，女儿失踪；因此她被迫追查买家。
+        # 故事世界与戏剧情境
+        港城禁止私人持有记忆，渡轮每夜只开一班。
+        # 分集梗概
+        第1集：林乔发现自己的记忆遭到篡改。
+        """
+        let plan = ScriptMaterialImport.plan(text: source)
+        #expect(Set(plan.entries.map { $0.area.materialGroup }) == Set(StoryMaterialGroup.allCases))
+        #expect(plan.entries.filter { $0.area == .characters }.map(\.title) == ["林乔", "陈默"])
+        #expect(plan.entries.filter { $0.area.usesEpisode }.map(\.episode) == [1])
+        #expect(plan.entries.first { $0.area.materialGroup == .theme }?.text.contains("因为") == true)
+    }
+
     /// Shaped like a revised short-drama bible: a title line, numbered sections,
     /// people whose names run straight into what they are, inline episode
     /// synopses, then the script.
@@ -211,7 +236,7 @@ struct ScriptMaterialImportTests {
         let report = try ScriptMaterialImport.apply(plan, fileName: "顾先生.md", to: session, store: store)
 
         #expect(report.skipped == 1)
-        #expect(report.addedByGroup == [.genre: 1, .characters: 1, .episodes: 1])
+        #expect(report.addedByGroup == [.characters: 1, .legacy: 2])
         #expect(report.raisedEpisodeCountTo == 45)
         #expect(session.document.spec.episodeCount == 45)
         #expect(session.card(kept)?.draft == "作者已经写好的沈清晏。")
@@ -225,7 +250,7 @@ struct ScriptMaterialImportTests {
         let again = try ScriptMaterialImport.apply(plan, fileName: "顾先生.md", to: session, store: store)
         #expect(again.added == 0 && again.skipped == 4 && again.raisedEpisodeCountTo == nil)
         let summary = ScriptMaterialImport.summary(report, fileName: "顾先生.md", text: .untouched)
-        #expect(summary.hasPrefix("已读入 顾先生.md。资料新增：故事类型 1 条、人物 1 条、分集梗概 1 条。"))
+        #expect(summary.hasPrefix("已读入 顾先生.md。资料新增：人物 1 条、待整理 2 条。"))
         #expect(summary.hasSuffix("正文没有改动。"))
     }
 
@@ -268,11 +293,11 @@ struct ScriptMaterialImportTests {
 
         // Writing episode 2: its synopsis binds, the others are context for theirs.
         let materials = StoryMaterialCatalog.materials(plan: ScreenplayStoryPlan(), workshop: session.document, episode: 2)
-        let synopses = materials.filter { $0.group == .episodes }
+        let synopses = materials.filter { $0.kind == WorkshopArea.outline.title }
         #expect(synopses.filter { $0.status == .current }.map(\.title) == ["第2集梗概"])
         #expect(synopses.filter { $0.status == .reference }.count == 2)
         #expect(materials.filter { $0.group == .characters }.allSatisfy { $0.status == .current })
-        #expect(materials.first?.group == .genre)
+        #expect([WorkshopArea.premise.title, WorkshopArea.genre.title].contains(materials.first?.kind ?? ""))
     }
 
     @Test func theEpisodesGoIntoTheTextOnlyWhenAskedAndOnlyWhenItIsEmpty() throws {
@@ -357,7 +382,7 @@ struct ScriptMaterialImportTests {
         try ScriptMaterialImport.apply(plan, fileName: url.lastPathComponent, to: session, store: store)
         let materials = StoryMaterialCatalog.materials(plan: ScreenplayStoryPlan(), workshop: session.document, episode: 3)
         let binding = materials.filter(\.isBinding)
-        #expect(binding.contains { $0.group == .genre })
+        #expect(binding.contains { $0.group == .premise })
         #expect(binding.filter { $0.group == .episodes }.map(\.title) == ["第3集梗概"])
         let size = binding.reduce(0) { $0 + $1.title.utf16.count + $1.text.utf16.count }
         #expect(size < CreativeWritingContextBuilder.bindingMaterialsUTF16 / 2)

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 @MainActor
 enum CreativeProjectSnapshot {
@@ -13,6 +14,14 @@ enum CreativeProjectSnapshot {
         if !snapshots.contains(where: { $0.documentID == project.currentDocumentID }) {
             snapshots.append(.init(documentID: project.currentDocumentID, title: project.title,
                                    text: liveText ?? project.screenplayText))
+        }
+        if let context = project.modelContext {
+            for index in snapshots.indices {
+                if let state = try? ProjectPersistenceStore.existingScreenplayState(documentID: snapshots[index].documentID, in: context) {
+                    snapshots[index].sceneHeadingOverrides = ScreenplayScenes.headingOverrides(
+                        assignments: state.documentElementAssignments, styles: state.elementStyles)
+                }
+            }
         }
         return snapshots
     }

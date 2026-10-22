@@ -12,7 +12,7 @@ nonisolated enum CreativeStoryMemoryIndex {
         for source in sources {
             try Task.checkCancellation()
             guard !source.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            let headings = FountainParser.paragraphs(in: source.text).filter { $0.inferredType == .sceneHeading }
+            let headings = ResolvedScreenplaySceneIndex.headings(in: source.text, overrides: source.sceneHeadingOverrides ?? [])
             var starts = headings.map { (location: $0.utf16Range.location, heading: $0.trimmedText) }
             if starts.first?.location != 0 {
                 starts.insert((location: 0, heading: headings.isEmpty ? "未标场正文" : "开场前正文"), at: 0)

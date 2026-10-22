@@ -205,8 +205,12 @@ final class StoryDigestCoordinator {
         }
         let materials: [CreativeStoryMaterial]
         do {
-            _ = try StoryDigestService.prepare(episode: episode, materials: [])
-            materials = try StoryMaterialCatalog.current(store: store, episode: episode.ordinal)
+            // Long text is read in segments; empty text has nothing to read.
+            guard !episode.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw WorkbenchError.message(episode.ordinal == 0 ? "正文和导入的原稿都还没有内容，暂时没有可整理的。"
+                                                                  : "这一集还没有正文，暂时没有可整理的内容。")
+            }
+            materials = try StoryMaterialCatalog.current(store: store, episode: episode.ordinal == 0 ? nil : episode.ordinal)
         } catch {
             report(error.localizedDescription, projectID: projectID)
             return false
@@ -229,7 +233,10 @@ final class StoryDigestCoordinator {
                 let route = try await Self.route(settings: settings, override: override)
                 var digest = try await StoryDigestService.run(episode: episode, materials: materials,
                     client: route.client, store: store, requestID: UUID(),
-                    provider: route.provider?.rawValue ?? route.name, model: route.model)
+                    provider: route.provider?.rawValue ?? route.name, model: route.model,
+                    progress: { completed, total in
+                        self.statusByProject[projectID] = "正在分段整理\(episode.title)：\(completed)/\(total)，已完成部分可续用…"
+                    })
                 if let previous = self.digest(episodeID: episode.id, projectID: projectID) {
                     digest = digest.carryingChoices(from: previous)
                 }
@@ -243,6 +250,19 @@ final class StoryDigestCoordinator {
             }
         }
         return true
+    }
+
+    /// 整理全剧: the whole text (every episode, or the imported script) read
+    /// into the three tables, segment by segment. Saved under the project's ID.
+    @discardableResult
+    func startWholeStory(text: String, projectID: UUID, store: LockedBundleStore, settings: AISettingsStore,
+                         client override: (any StoryAICompleting)? = nil) -> Bool {
+        var client = override
+        #if DEBUG
+        client = client ?? testClient
+        #endif
+        return start(StoryDigestEpisode(id: projectID, title: "全剧", ordinal: 0, text: text), projectID: projectID,
+                     store: store, settings: settings, force: true, client: client)
     }
 
     // MARK: The author's choices

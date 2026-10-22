@@ -46,28 +46,6 @@ enum ScreenplayProjectFormatStore {
         ScreenplayElementStyleDefinition.defaultStyles
     }
 
-    static func changeFormat(_ format: StoryProjectFormat, project: StoryProject, in context: ModelContext) throws {
-        guard format != project.projectFormat else { return }
-        ScreenplayEditorSync.flush(projectID: project.id)
-        _ = StoryEpisodeStore.ensureLegacyEpisode(project: project, in: context)
-        StoryEpisodeStore.captureCurrent(project: project)
-        let documentIDs = Set(project.episodes.map(\.id))
-        let states = try context.fetch(FetchDescriptor<ScreenplayWorkspaceState>()).filter { documentIDs.contains($0.projectID) }
-        // Keep a restorable copy of each existing document's typography.
-        for state in states {
-            let text = project.episodes.first(where: { $0.id == state.projectID })?.bodyText ?? ""
-            guard state.addRevision(title: "切换项目类型前", fountainText: text) else {
-                throw NSError(domain: "ProjectFormat", code: 1, userInfo: [NSLocalizedDescriptionKey: state.lastVersionError ?? "无法保存切换前的版本"])
-            }
-        }
-        try ProjectPersistenceStore.transaction(in: context) {
-            project.projectFormat = format
-            project.targetPages = format.targetPages
-            for episode in project.episodes { episode.targetPages = format.targetPages }
-            for state in states { try configureIfNeeded(state, for: format) }
-            project.touch()
-        }
-    }
 }
 
 /// The episode's 字数 for the status bar: every Chinese (or other non-Latin)

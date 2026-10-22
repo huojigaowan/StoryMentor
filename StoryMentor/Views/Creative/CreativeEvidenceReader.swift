@@ -18,8 +18,8 @@ struct CreativeEvidenceReader: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(request.evidence.title).font(.title2)
-                    Text(request.contextLabel).font(.caption).foregroundStyle(.secondary)
+                    Text(request.evidence.title).interfaceFont(.title2)
+                    Text(request.contextLabel).interfaceFont(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -37,12 +37,12 @@ struct CreativeEvidenceReader: View {
                         Text(surrounding.after).foregroundStyle(.secondary)
                     }
                 }
-                .font(.system(.body, design: .monospaced))
+                .interfaceFont(.system(.body, design: .monospaced))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !request.evidence.note.isEmpty {
-                Text(request.evidence.note).font(.callout).textSelection(.enabled)
+                Text(request.evidence.note).interfaceFont(.callout).textSelection(.enabled)
             }
             if canLocateInCurrentDocument {
                 HStack {

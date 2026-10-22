@@ -46,6 +46,16 @@ nonisolated enum ScreenplayBeatColor: String, Codable, CaseIterable, Identifiabl
     }
 }
 
+/// A card the board keeps for one purpose. Only the 一句话 is: the one
+/// sentence the author writes for what the drama is — its theme, its story
+/// in a line, its premise. The board is built around it; it is never
+/// deleted, cut or put on an outline, and only the author writes it.
+nonisolated enum ScreenplayBeatRole: String, Codable, Sendable {
+    case premise
+
+    static let premiseTitle = "一句话"
+}
+
 nonisolated struct ScreenplayBeat: Codable, Equatable, Identifiable {
     /// A new card, the size Final Draft gives one.
     static let defaultWidth = 240.0
@@ -56,6 +66,11 @@ nonisolated struct ScreenplayBeat: Codable, Equatable, Identifiable {
     static let minHeight = 60.0
     static let maxWidth = 960.0
     static let maxHeight = 720.0
+    /// A 主题, 人物 or 情节 card: two columns of its small cards.
+    static let materialWidth = 480.0
+    /// The 一句话 card, wide enough for a sentence and a version or two.
+    static let premiseWidth = 480.0
+    static let premiseHeight = 140.0
 
     var id = UUID()
     var title = "新节拍"
@@ -68,12 +83,15 @@ nonisolated struct ScreenplayBeat: Codable, Equatable, Identifiable {
     var height = defaultHeight
     var templateAreaRaw: String?
     var workshopCardID: UUID?
+    /// nil for every card but the 一句话.
+    var role: ScreenplayBeatRole?
 
+    var isPremise: Bool { role == .premise }
     var templateArea: WorkshopArea? { templateAreaRaw.flatMap(WorkshopArea.init(rawValue:)) }
     var boardFrame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, color, x, y, width, height, templateAreaRaw, workshopCardID
+        case id, title, body, color, x, y, width, height, templateAreaRaw, workshopCardID, role
     }
 
     init(id: UUID = UUID(), title: String = "新节拍", body: String = "", color: ScreenplayBeatColor = .none,
@@ -107,6 +125,7 @@ nonisolated struct ScreenplayBeat: Codable, Equatable, Identifiable {
                                minimum: Self.minHeight, maximum: Self.maxHeight)
         templateAreaRaw = try container.decodeIfPresent(String.self, forKey: .templateAreaRaw)
         workshopCardID = try container.decodeIfPresent(UUID.self, forKey: .workshopCardID)
+        role = try? container.decodeIfPresent(ScreenplayBeatRole.self, forKey: .role)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -121,6 +140,7 @@ nonisolated struct ScreenplayBeat: Codable, Equatable, Identifiable {
         try container.encode(height, forKey: .height)
         try container.encode(templateAreaRaw, forKey: .templateAreaRaw)
         try container.encode(workshopCardID, forKey: .workshopCardID)
+        try container.encodeIfPresent(role, forKey: .role)
     }
 
     /// Grid snap, then clamp, so a release near the minimum does not collapse the card.
@@ -149,14 +169,36 @@ nonisolated struct ScreenplayOutlineLane: Codable, Equatable, Identifiable {
     var id: String
     var title: String
     var indent: Int
+    /// Points, saved with this lane across episodes and app launches.
+    var height: Double
 
     static let maximumIndent = 3
     static let maximumCount = 8
+    static let defaultHeight = 40.0
+    static let minimumHeight = 28.0
+    static let maximumHeight = 240.0
 
-    init(id: String = UUID().uuidString, title: String, indent: Int = 0) {
+    init(id: String = UUID().uuidString, title: String, indent: Int = 0,
+         height: Double = ScreenplayOutlineLane.defaultHeight) {
         self.id = id
         self.title = title
         self.indent = min(Self.maximumIndent, max(0, indent))
+        self.height = Self.clampedHeight(height)
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, indent, height }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try values.decode(String.self, forKey: .id),
+                  title: try values.decode(String.self, forKey: .title),
+                  indent: try values.decodeIfPresent(Int.self, forKey: .indent) ?? 0,
+                  height: try values.decodeIfPresent(Double.self, forKey: .height) ?? Self.defaultHeight)
+    }
+
+    static func clampedHeight(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultHeight }
+        return min(maximumHeight, max(minimumHeight, value.rounded()))
     }
 
     /// 大纲 1 and 大纲 2, the two lanes Final Draft starts with.
@@ -286,12 +328,24 @@ nonisolated struct ScreenplayStoryPlan: Codable, Equatable {
     /// board is brainstorming: no request reads it.
     var timeline: [ScreenplayTimelineSlot] = []
     var connections: [ScreenplayBeatConnection] = []
+    var materialReferences: [MaterialReference] = []
     var snapsToGrid = true
+    /// 资料 used to have its own page, and its cards sat on the board out of
+    /// sight. False until `placingMaterialsOnBoard()` has moved them beside
+    /// the board's own cards, once.
+    var materialsOnBoard = false
+    /// False until 资料 cards, shown as small cards, have been widened, sized
+    /// and lined up again once (`ScreenplayMaterialCardLayout.tiling`).
+    var materialsTiled = false
+    /// Earlier wordings of the 一句话, oldest first: each the sentence as it
+    /// stood before the author went back into it.
+    var premiseVersions: [String] = []
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case beats, outlineLanes, timeline, connections, snapsToGrid
+        case beats, outlineLanes, timeline, connections, materialReferences, snapsToGrid, materialsOnBoard, materialsTiled
+        case premiseVersions
         /// The old page timeline, read once and never written again.
         case lanes, placements
     }
@@ -300,7 +354,11 @@ nonisolated struct ScreenplayStoryPlan: Codable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         beats = try container.decodeIfPresent([ScreenplayBeat].self, forKey: .beats) ?? []
         connections = try container.decodeIfPresent([ScreenplayBeatConnection].self, forKey: .connections) ?? []
+        materialReferences = try container.decodeIfPresent([MaterialReference].self, forKey: .materialReferences) ?? []
         snapsToGrid = try container.decodeIfPresent(Bool.self, forKey: .snapsToGrid) ?? true
+        materialsOnBoard = try container.decodeIfPresent(Bool.self, forKey: .materialsOnBoard) ?? false
+        materialsTiled = try container.decodeIfPresent(Bool.self, forKey: .materialsTiled) ?? false
+        premiseVersions = (try? container.decodeIfPresent([String].self, forKey: .premiseVersions)) ?? []
         if let saved = try container.decodeIfPresent([ScreenplayTimelineSlot].self, forKey: .timeline) {
             timeline = saved
         } else {
@@ -329,7 +387,11 @@ nonisolated struct ScreenplayStoryPlan: Codable, Equatable {
         try container.encode(lanes, forKey: .outlineLanes)
         try container.encode(timeline, forKey: .timeline)
         try container.encode(connections, forKey: .connections)
+        try container.encode(materialReferences, forKey: .materialReferences)
         try container.encode(snapsToGrid, forKey: .snapsToGrid)
+        try container.encode(materialsOnBoard, forKey: .materialsOnBoard)
+        try container.encode(materialsTiled, forKey: .materialsTiled)
+        if !premiseVersions.isEmpty { try container.encode(premiseVersions, forKey: .premiseVersions) }
     }
 
     private nonisolated struct LegacyLane: Decodable {
@@ -391,6 +453,14 @@ nonisolated struct ScreenplayStoryPlan: Codable, Equatable {
         return ScreenplayTimelineSlot.pageLabel(slot.start) + "–" + ScreenplayTimelineSlot.pageLabel(slot.end)
     }
 
+    /// The card's place on an outline as its corner shows it: "目标：4 – 5⅛"
+    /// on the open episode's outline, "第3集：4 – 5⅛" on another's.
+    func goalText(of beatID: UUID, episode: Int) -> String? {
+        guard let slot = slot(for: beatID), let number = slot.episode else { return nil }
+        let range = ScreenplayTimelineSlot.pageFraction(slot.start) + " – " + ScreenplayTimelineSlot.pageFraction(slot.end)
+        return (number == episode ? "目标" : "第\(number)集") + "：" + range
+    }
+
     /// Where the episode's last card ends; 1 when it has none.
     func lastPage(episode: Int?) -> Double {
         slots(episode: episode).map(\.end).max() ?? 1
@@ -402,7 +472,8 @@ nonisolated struct ScreenplayStoryPlan: Codable, Equatable {
     /// card has one place. It keeps the length it had; a new one covers half a
     /// page. Without a start it goes after the lane's last card.
     mutating func place(_ beatID: UUID, episode: Int, lane: String, start: Double? = nil) {
-        guard beats.contains(where: { $0.id == beatID }), self.lane(lane) != nil else { return }
+        // The 一句话 is the whole drama's, not a beat of one episode.
+        guard beats.contains(where: { $0.id == beatID && !$0.isPremise }), self.lane(lane) != nil else { return }
         let target = min(Self.maximumEpisode, max(1, episode))
         let previous = slot(for: beatID)
         timeline.removeAll { $0.beatID == beatID }
@@ -460,6 +531,11 @@ nonisolated struct ScreenplayStoryPlan: Codable, Equatable {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let index = lanes.firstIndex(where: { $0.id == id }) else { return }
         lanes[index].title = trimmed
+    }
+
+    mutating func resizeLane(_ id: String, height: Double) {
+        guard let index = lanes.firstIndex(where: { $0.id == id }) else { return }
+        lanes[index].height = ScreenplayOutlineLane.clampedHeight(height)
     }
 
     /// One step in is as far as one past the lane above; the top lane stays out.
@@ -548,6 +624,7 @@ nonisolated struct ScreenplayStoryPlan: Codable, Equatable {
         for beat in other.beats {
             if knownIDs.contains(beat.id) { continue }
             if let card = beat.workshopCardID, knownCards.contains(card) { continue }
+            if beat.isPremise, next.premise != nil { continue }
             next.beats.append(beat)
         }
         for lane in other.lanes where next.lane(lane.id) == nil { next.lanes.append(lane) }
@@ -560,14 +637,75 @@ nonisolated struct ScreenplayStoryPlan: Codable, Equatable {
             && !next.connections.contains(where: { $0.id == link.id || ($0.sourceID == link.sourceID && $0.targetID == link.targetID) }) {
             next.connections.append(link)
         }
+        for link in other.materialReferences where next.canReference(link.sourceID, to: link.targetID, kind: link.kind) {
+            next.materialReferences.append(link)
+        }
         next.normalizeTimeline()
         return next
+    }
+
+    // MARK: 一句话
+
+    static let maximumPremiseVersions = 20
+
+    /// The 一句话 card, once the board has one.
+    var premise: ScreenplayBeat? { beats.first(where: \.isPremise) }
+
+    /// The sentence as it stands now, trimmed; nil while unwritten.
+    var premiseText: String? {
+        let text = premise?.body.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? nil : text
+    }
+
+    /// Puts the 一句话 on the board when it has none: above every card, at
+    /// the left, so the author meets it first. A board that has one is left
+    /// as it is.
+    mutating func ensurePremise() {
+        guard premise == nil else { return }
+        let grid = ScreenplayBeatBoardLayout.grid
+        var card = ScreenplayBeat(title: ScreenplayBeatRole.premiseTitle, width: ScreenplayBeat.premiseWidth,
+                                  height: ScreenplayBeat.premiseHeight)
+        card.role = .premise
+        let clear = CGRect(x: grid, y: grid, width: card.width, height: card.height).insetBy(dx: -grid / 2, dy: -grid / 2)
+        if beats.contains(where: { $0.boardFrame.intersects(clear) }) {
+            let spot = openSpot(width: card.width, height: card.height)
+            card.x = spot.x
+            card.y = spot.y
+        } else {
+            card.x = grid
+            card.y = grid
+        }
+        // Last in order, so no card's number moves.
+        beats.append(card)
+    }
+
+    /// Keeps the sentence as it stood, before the author writes over it.
+    /// The same wording twice in a row, or an empty one, is not kept again.
+    mutating func keepPremiseVersion(_ text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, premiseVersions.last != words else { return }
+        premiseVersions.removeAll { $0 == words }
+        premiseVersions.append(words)
+        if premiseVersions.count > Self.maximumPremiseVersions {
+            premiseVersions.removeFirst(premiseVersions.count - Self.maximumPremiseVersions)
+        }
+    }
+
+    /// An earlier wording becomes the sentence again; the one it replaces is kept.
+    mutating func restorePremise(_ version: String) {
+        guard let index = beats.firstIndex(where: \.isPremise) else { return }
+        let now = beats[index].body
+        guard now.trimmingCharacters(in: .whitespacesAndNewlines) != version else { return }
+        premiseVersions.removeAll { $0 == version }
+        keepPremiseVersion(now)
+        beats[index].body = version
     }
 
     mutating func removeBeat(_ id: UUID) {
         beats.removeAll { $0.id == id }
         timeline.removeAll { $0.beatID == id }
         connections.removeAll { $0.sourceID == id || $0.targetID == id }
+        materialReferences.removeAll { $0.sourceID == id || $0.targetID == id }
         normalizeTimeline()
     }
 
@@ -652,8 +790,11 @@ nonisolated enum SeriesStoryPlanStore {
     }
 
     static func write(_ plan: ScreenplayStoryPlan, store: LockedBundleStore) throws {
+        // A file becoming unreadable after the editor opened is still protected.
+        _ = try read(store: store)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try store.write(String(decoding: encoder.encode(plan), as: UTF8.self), to: path)
+        CreativeReferenceChanges.post(store: store)
     }
 }

@@ -82,6 +82,8 @@ struct CreativeWritingFlowTests {
         #expect(operation.replacement == "\n\n林乔\n我知道了。😀")
         let session = fixture.session()
         try session.restore(currentDocuments: [fixture.source])
+        #expect(session.contextRecord?.requestIntent != nil)
+        #expect(!session.referenceReviewRequired)
         var current = [fixture.source]
         var writes = 0
         let apply: (CreativePreparedChange) throws -> Void = { prepared in
@@ -106,6 +108,8 @@ struct CreativeWritingFlowTests {
         let old = try fixture.readyBranch(kind: .beginning, replacement: "INT. ROOM - NIGHT\n\n她按下接听。")
         let session = fixture.session()
         try session.restore(currentDocuments: [fixture.source])
+        #expect(session.contextRecord?.requestIntent != nil)
+        #expect(!session.referenceReviewRequired)
         var current = [fixture.source]
         session.adopt(currentDocuments: { current }, apply: { prepared in
             current[0] = CreativeDocumentSnapshot(documentID: fixture.source.documentID,
@@ -148,6 +152,140 @@ struct CreativeWritingFlowTests {
         }
         #expect(session.branch?.revisions.isEmpty == true)
         #expect(session.sourceDocuments[0].text.isEmpty)
+    }
+
+    @Test func beginningWithBaguaRitualRecordCarriesContextAndDefaultsInstruction() throws {
+        let fixture = CreativeWritingFlowFixture(text: "")
+        defer { fixture.cleanup() }
+
+        // 构造一个完整的八卦推演全流程记录
+        let asked = "顾家少爷寻找失落的祖传秘宝"
+        let cast = BaguaDivination.cast(seed: asked)
+        let oracle = BaguaOracleReading(
+            image: "火地晋，日出于地",
+            yongShenTrigramRaw: "震",
+            yongShen: "用神（世爻·父母巳火）：代表图谱与信物",
+            jiShen: "忌神（子孙子水）：贪玩与退缩的诱惑",
+            yuanShen: "原神（兄弟卯木）：同生共死的同伴之力",
+            mainBrain: "一人一事：顾承安为昭雪父冤，在顾府密室追寻天工图谱",
+            yangCore: "顾承安明面上顺从家族安排，步步为营",
+            yinCore: "暗中破译密信，潜藏杀机",
+            coreTension: "主脑之生克：明顺暗逆，祖宅重重禁制与父仇真相的交锋",
+            shiWei: "始进之位，宜动不宜静",
+            verdict: "大吉，利见大人"
+        )
+        let persona = BaguaPersona(
+            trigramRaw: "震",
+            relation: "男主角，顾府长子",
+            name: "顾承安",
+            role: "生",
+            desire: "找出当年灭门与诬陷的真相",
+            cost: "背负不孝之名，放弃锦绣前程",
+            tieToMain: "一人一事主脑的核心承担者"
+        )
+        let fold = BaguaArcFold(
+            index: 1,
+            trigramRaw: "震",
+            title: "震宫脱套奇发",
+            guanMu: "父亲灵位前暗藏机关",
+            action: "顾承安于更深露重之时踏入祠堂，触动机关",
+            reversal: "秘匣竟是空的，留下一张带血的戏票"
+        )
+        let staging = BaguaStagingScene(
+            foldIndex: 1,
+            episodeRange: "第1集",
+            title: "祠堂惊变",
+            hook: "顾府祠堂夜半鬼火，香炉暗转",
+            cliffhanger: "巡夜家丁脚步逼近，秘门即将合拢"
+        )
+
+        var record = BaguaRitualRecord(invocation: asked, seed: asked)
+        record.cast = cast
+        record.oracle = oracle
+        record.personas = [persona]
+        record.folds = [fold]
+        record.stagings = [staging]
+
+        BaguaRitualStore.write(record, store: fixture.store)
+
+        let session = fixture.session()
+        try fixture.capture(session, scope: .beginning)
+
+        // 空白正文，虽然未输入字，但因已有八卦成果，canSendDraft 仍为 true
+        #expect(session.canSendDraft)
+
+        session.send(settings: fixture.settings())
+        session.stop()
+
+        let saved = try #require(session.branch)
+        #expect(saved.intent.baguaRitual != nil)
+        #expect(saved.intent.instruction.contains("顾承安"))
+        #expect(saved.intent.instruction.contains("祠堂惊变") || saved.intent.instruction.contains("一人一事"))
+
+        // 测试上下文构建器把八卦注入 packet input
+        let packet = try CreativeWritingContextBuilder.make(
+            intent: saved.intent,
+            sources: session.sourceDocuments,
+            conversation: [],
+            currentProposal: nil
+        )
+        #expect(packet.input.contains("顾承安"))
+        #expect(packet.input.contains("祠堂惊变"))
+        #expect(packet.input.contains("baguaRitual"))
+    }
+
+
+    @Test func episodeProgressionWithBaguaEpisodesCarriesSeparateOutlinesAndAvoidsDuplication() throws {
+        let fixture = CreativeWritingFlowFixture(text: "")
+        defer { fixture.cleanup() }
+
+        let ep1 = BaguaZhouTianEpisode(
+            episode: 1, foldIndex: 1, trigramRaw: "震",
+            title: "惊雷入局",
+            situation: "天平系统发布会主舞台敲响铜钟，红光大作",
+            conflict: "主角与守卫争夺密匙，强行拉断电闸",
+            cliffhanger: "密匙折断，主舞台被彻底封锁，暗号闪烁"
+        )
+        let ep2 = BaguaZhouTianEpisode(
+            episode: 2, foldIndex: 2, trigramRaw: "巽",
+            title: "密档暗流",
+            situation: "主角带着断裂密匙逃入旧城哑巷",
+            conflict: "沈律率队追捕，主角在哑婆当铺寻找拼合印章",
+            cliffhanger: "当铺起火，哑婆吞下印章，门外巡警破门"
+        )
+
+        var record = BaguaRitualRecord(invocation: "天平系统之困", seed: "天平系统之困")
+        record.oracle = BaguaOracleReading(
+            image: "泽雷随", yongShenTrigramRaw: "震", yongShen: "震雷",
+            jiShen: "乾天", yuanShen: "坎水", mainBrain: "陆淮以假账换真命",
+            yangCore: "阳显", yinCore: "阴隐", coreTension: "生死博弈",
+            shiWei: "初爻", verdict: "大吉"
+        )
+        record.episodeOutlines = [ep1, ep2]
+        BaguaRitualStore.write(record, store: fixture.store)
+
+        let session = fixture.session()
+        session.episodeOrdinal = 2
+        try fixture.capture(session, scope: .beginning)
+
+        #expect(session.canSendDraft)
+        session.send(settings: fixture.settings())
+        session.stop()
+
+        let saved = try #require(session.branch)
+        #expect(saved.intent.episodeOrdinal == 2)
+        #expect(saved.intent.instruction.contains("第2集《密档暗流》"))
+        #expect(saved.intent.instruction.contains("严禁重复前集内容"))
+        #expect(saved.intent.instruction.contains("旧城哑巷"))
+
+        let packet = try CreativeWritingContextBuilder.make(
+            intent: saved.intent,
+            sources: session.sourceDocuments,
+            conversation: [],
+            currentProposal: nil
+        )
+        #expect(packet.input.contains("密档暗流"))
+        #expect(packet.input.contains("currentEpisodeOutline"))
     }
 
     @Test func legacyIntentEncodingKeepsTheOriginalCanonicalHash() throws {
@@ -205,9 +343,22 @@ private struct CreativeWritingFlowFixture {
             source: source, writingGoal: intent.writingGoal)
         let changes = try CreativeRevisionPolicy.replacementChangeSet(intent: intent, sources: [source],
             documentID: source.documentID, range: range, replacement: normalized)
+        let requestID = try #require(branch.requestID)
         let ready = try CreativeRevisionPolicy.appendCandidate(branch, changeSet: changes, reply: "这一场的候选。",
-            source: .ai, requestID: try #require(branch.requestID))
-        return try CreativeRevisionStore.save(ready, store: store, expectedRevision: branch.revision)
+            source: .ai, requestID: requestID)
+        let saved = try CreativeRevisionStore.save(ready, store: store, expectedRevision: branch.revision)
+        // A current generated candidate carries the reference receipt written
+        // by the real request flow. A branch without it is intentionally treated
+        // as a legacy candidate and requires an author's explicit review.
+        let message = try #require(saved.messages.last { $0.role == .assistant })
+        let record = CreativeSessionContextRecord(projectID: projectID, documentID: source.documentID,
+            branchID: saved.id, candidateRevisionID: saved.activeRevisionID, requestID: requestID,
+            createdAt: .now, contextFingerprint: "writing-flow-fixture", evidence: [],
+            coverage: .init(totalDocuments: 1, readDocuments: 1, completeDocuments: 1, omittedDocuments: 0),
+            requestIntent: intent, inheritedReadDocumentIDs: [source.documentID], kind: .candidate,
+            assistantMessageID: message.id, reply: message.text)
+        try CreativeSessionContextStore.save(record, store: store)
+        return saved
     }
 
     func cleanup() {

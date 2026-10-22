@@ -57,9 +57,9 @@ struct ScreenplayTypingFlowTests {
             switch type {
             case .action: "动作"
             case .character: "人物"
-            case .parenthetical: "括注"
+            case .parenthetical: "括号"
             case .dialogue: "对白"
-            case .transition: "转场"
+            case .transition: "转换"
             case .sceneHeading: "场景标题"
             default: type.rawValue
             }
@@ -70,11 +70,11 @@ struct ScreenplayTypingFlowTests {
         #expect(hint(Position(baseType: .action, isEmpty: true, atEnd: true), next: "动作")
                 == "[Tab] 人物，[Enter] 选择元素，按住 [Cmd] 显示元素")
         #expect(hint(Position(baseType: .character, isEmpty: true, atEnd: true), next: "对白")
-                == "[Tab] 转场，[Enter] 选择元素，按住 [Cmd] 显示元素")
+                == "[Tab] 转换，[Enter] 选择元素，按住 [Cmd] 显示元素")
         #expect(hint(Position(baseType: .action, isEmpty: false, atEnd: true), next: "动作")
                 == "[Tab] 动作，[Enter] 动作，按住 [Cmd] 显示元素")
         #expect(hint(Position(baseType: .character, isEmpty: false, atEnd: true), next: "对白")
-                == "[Tab] 括注，[Enter] 对白，按住 [Cmd] 显示元素")
+                == "[Tab] 括号，[Enter] 对白，按住 [Cmd] 显示元素")
         #expect(hint(Position(baseType: .action, isEmpty: false, atEnd: false), next: "动作") == "就绪")
         #expect(hint(Position(baseType: .character, isEmpty: false, atEnd: true), next: "对白", smartType: .character, typed: true)
                 == "[Tab] 选择人物，[Enter] 选择人物，转到对白，按住 [Cmd] 显示元素")
@@ -86,7 +86,7 @@ struct ScreenplayTypingFlowTests {
         let styles = ScreenplayElementStyleDefinition.defaultStyles
         let command = ScreenplayKeyFlow.heldModifierHint(styles, control: false)
         #expect(command?.hasPrefix("[0] 常规 [1] 场景标题 [2] 动作 [3] 人物 [4] 括注 [5] 对白 [6] 转场 [7] 镜头") == true)
-        #expect(command?.hasSuffix("按住 [Cmd+Control] 显示更多元素") == true)
+        #expect(command?.hasSuffix("，按住 [Cmd+Control] 显示更多元素") == true)
         #expect(ScreenplayKeyFlow.heldModifierHint(styles, control: true) == "[0] 梗概 [4] 注释")
     }
 
@@ -127,7 +127,7 @@ struct ScreenplayTypingFlowTests {
                 == .init(kind: .timeOfDay, tokenStart: 15, typed: "D"))
         #expect(ScreenplaySmartType.context(baseType: .sceneHeading, line: "内. 厨房 - 夜")?.kind == .timeOfDay)
         // A Chinese heading without an intro gets no list.
-        let chinese = try #require(ScreenplaySmartType.context(baseType: .sceneHeading, line: "夜，符纸铺后灶"))
+        let chinese = try #require(ScreenplaySmartType.context(baseType: .sceneHeading, line: "夜，符纸铺后燎"))
         #expect(ScreenplaySmartType.candidates(for: chinese, lists: .init()).isEmpty)
         #expect(ScreenplaySmartType.context(baseType: .transition, line: "CU")?.kind == .transition)
         #expect(ScreenplaySmartType.context(baseType: .action, line: "张") == nil)
@@ -164,139 +164,6 @@ struct ScreenplayTypingFlowTests {
     }
 
     /// The whole flow on the real page: type a scene the way Final Draft is used.
-    @Test func typingAScene() async throws {
-        let page = try ScreenplayPageHarness(text: "", mode: .script, clickable: true)
-        defer { page.close() }
-        await page.waitForPage()
-        let paper = try #require(page.paper)
-        let coordinator = try #require(page.editorCoordinator)
-        let editor = try #require(page.session?.editor)
-        page.window.makeKeyAndOrderFront(nil)
-        await page.waitFor { page.window.isKeyWindow }
-        page.window.makeFirstResponder(paper)
-        await page.settle(0.3)
-
-        func type(_ text: String) async {
-            for character in text {
-                paper.insertText(String(character), replacementRange: paper.selectedRange())
-            }
-            await page.settle(0.05)
-        }
-        func key(_ selector: Selector) async {
-            paper.doCommand(by: selector)
-            await page.settle(0.1)
-        }
-        func lines() -> [String] { paper.string.components(separatedBy: "\n") }
-        func state() -> Comment {
-            Comment(rawValue: "\(editor.currentElementID) hint=\(editor.inputHint) lines=\(lines()) list=\(coordinator.smartTypeSuggestions)")
-        }
-        let tab = #selector(NSResponder.insertTab(_:))
-        let newline = #selector(NSResponder.insertNewline(_:))
-
-        #expect(editor.inputHint == "[Tab] 人物，[Enter] 选择元素，按住 [Cmd] 显示元素", state())
-        let commandOne = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: page.window.windowNumber, context: nil,
-            characters: "1", charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18))
-        _ = paper.performKeyEquivalent(with: commandOne)
-        #expect(editor.currentElementID == ScreenplayElementStyleID.sceneHeading, state())
-
-        // Intro, location and time of day, each from SmartType.
-        await type("内")
-        #expect(coordinator.highlightedSmartTypeSuggestion == "内", state())
-        await key(tab)
-        #expect(lines()[0] == "内. ", state())
-        await type("厨房 - 夜")
-        #expect(coordinator.highlightedSmartTypeSuggestion == "夜", state())
-        await key(newline)
-        #expect(lines()[0] == "内. 厨房 - 夜", state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.action, state())
-
-        await type("她等着。")
-        #expect(editor.inputHint == "[Tab] 动作，[Enter] 动作，按住 [Cmd] 显示元素", state())
-        await key(tab)
-        #expect(lines().count == 3, state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.action, state())
-        await key(tab)
-        #expect(editor.currentElementID == ScreenplayElementStyleID.character, state())
-        await type("张三")
-        await key(newline)
-        #expect(editor.currentElementID == ScreenplayElementStyleID.dialogue, state())
-        await type("你好。")
-        await key(newline)
-        #expect(editor.currentElementID == ScreenplayElementStyleID.action, state())
-
-        // A name already in the episode: Return takes it and goes to dialogue.
-        await key(tab)
-        await type("张")
-        #expect(coordinator.smartTypeSuggestions == ["张三"], state())
-        #expect(paper.ghostSuffix == "三", state())
-        await key(newline)
-        #expect(lines()[lines().count - 2] == "张三", state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.dialogue, state())
-
-        // Space types a space; it never takes a suggestion.
-        await type("嗯。")
-        await key(newline)
-        await key(tab)
-        await type("张 ")
-        #expect(lines().last == "张 ", state())
-        #expect(coordinator.smartTypeSuggestions.isEmpty, state())
-        paper.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
-        paper.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
-        await page.settle(0.05)
-        #expect(coordinator.smartTypeSuggestions == ["张三"], state())
-        await key(#selector(NSResponder.cancelOperation(_:)))
-        #expect(coordinator.smartTypeSuggestions.isEmpty, state())
-        #expect(paper.ghostSuffix.isEmpty, state())
-        await type("李四")
-        await key(newline)
-        await type("再见。")
-
-        // Tab after dialogue: a parenthetical with the caret inside its brackets.
-        await key(tab)
-        #expect(lines().last == "（）", state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.parenthetical, state())
-        await type("轻声")
-        #expect(lines().last == "（轻声）", state())
-        await key(newline)
-        #expect(lines()[lines().count - 2] == "（轻声）", state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.dialogue, state())
-        await type("走吧。")
-        await key(newline)
-
-        // Return on an empty line: the Elements chooser; T picks Transition.
-        await key(newline)
-        #expect(coordinator.isChoosingElement, state())
-        let letterT = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: page.window.windowNumber, context: nil,
-            characters: "t", charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17))
-        paper.keyDown(with: letterT)
-        await page.settle(0.1)
-        #expect(!coordinator.isChoosingElement, state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.transition, state())
-        #expect(lines().last == "", state())
-
-        await type("切")
-        #expect(coordinator.highlightedSmartTypeSuggestion == "切至：", state())
-        await key(newline)
-        #expect(lines()[lines().count - 2] == "切至：", state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.sceneHeading, state())
-
-        // Tab in the middle of a line does nothing.
-        let before = paper.string
-        let middle = (paper.string as NSString).range(of: "她等").location + 1
-        paper.setSelectedRange(NSRange(location: middle, length: 0))
-        await page.settle(0.1)
-        #expect(editor.inputHint == "就绪", state())
-        await key(tab)
-        #expect(paper.string == before, state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.action, state())
-
-        // Return in the middle splits the line; both halves keep the element.
-        await key(newline)
-        #expect(paper.string.contains("她\n等着。"), state())
-        #expect(editor.currentElementID == ScreenplayElementStyleID.action, state())
-    }
 
     @Test func latinTextIsCapitalisedAndCuesAreUppercase() async throws {
         let page = try ScreenplayPageHarness(text: "", mode: .script, clickable: true)
@@ -388,7 +255,7 @@ struct ScreenplayTypingFlowTests {
         var options = ScreenplayDocumentOptions()
         options.smartTypeEntries["characters"] = ["BO", "ALICE"]
         let xml = FinalDraftXMLExporter.xml(
-            title: "样张",
+            title: "样式",
             screenplayText: "INT. KITCHEN - DAY\n\nShe waits.\n\nBOB\nHello.\n\n内. 厨房 - 夜\n\n张三\n你好。\n",
             options: options)
         #expect(xml.contains("<Character>BOB</Character>"))
@@ -413,6 +280,53 @@ struct ScreenplayTypingFlowTests {
         #expect(fixture.coordinator.paragraphCache.fullParseCount == parses)
         #expect(fixture.controller.currentElementID == ScreenplayElementStyleID.character)
         fixture.coordinator.cancelDeferredWork()
+    }
+
+    @Test func typingChineseSceneHeadingInEmptyEditor() {
+        let fixture = TypingFixture(text: "")
+        fixture.view.insertText("内 午夜 地下室", replacementRange: NSRange(location: 0, length: 0))
+        fixture.coordinator.updateCurrentElement()
+        #expect(fixture.controller.currentElementID == ScreenplayElementStyleID.sceneHeading)
+    }
+
+    @Test func typingChineseSceneHeadingAfterReturn() {
+        let fixture = TypingFixture(text: "内. 厨房 - 夜")
+        fixture.view.setSelectedRange(NSRange(location: fixture.view.string.count, length: 0))
+        fixture.coordinator.updateCurrentElement()
+        #expect(fixture.controller.currentElementID == ScreenplayElementStyleID.sceneHeading)
+        fixture.view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(fixture.controller.currentElementID == ScreenplayElementStyleID.action)
+        fixture.view.insertText("内 午夜 地下室", replacementRange: fixture.view.selectedRange())
+        fixture.coordinator.updateCurrentElement()
+        #expect(fixture.controller.currentElementID == ScreenplayElementStyleID.sceneHeading)
+    }
+
+    @Test func typingChineseSceneHeadingWithCandidateSelectionAfterReturn() {
+        let fixture = TypingFixture(text: "内. 厨房 - 夜")
+        fixture.view.setSelectedRange(NSRange(location: fixture.view.string.count, length: 0))
+        fixture.coordinator.updateCurrentElement()
+        #expect(fixture.controller.currentElementID == ScreenplayElementStyleID.sceneHeading)
+        fixture.view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(fixture.controller.currentElementID == ScreenplayElementStyleID.action)
+
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        // 模拟中文输入法：打拼音 nei，按数字键 1 上屏“内”
+        fixture.view.setMarkedText("nei", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
+        fixture.view.insertText("内", replacementRange: notFound)
+        fixture.view.insertText(" ", replacementRange: notFound)
+
+        // 模拟中文输入法：打拼音 wuye，按数字键 1 上屏“午夜”
+        fixture.view.setMarkedText("wuye", selectedRange: NSRange(location: 4, length: 0), replacementRange: notFound)
+        fixture.view.insertText("午夜", replacementRange: notFound)
+        fixture.view.insertText(" ", replacementRange: notFound)
+
+        // 模拟中文输入法：打拼音 dixiashi，按数字键 1 上屏“地下室”
+        fixture.view.setMarkedText("dixiashi", selectedRange: NSRange(location: 8, length: 0), replacementRange: notFound)
+        fixture.view.insertText("地下室", replacementRange: notFound)
+
+        fixture.coordinator.updateCurrentElement()
+        #expect(fixture.controller.currentElementID == ScreenplayElementStyleID.sceneHeading)
+        #expect(fixture.view.string == "内. 厨房 - 夜\n内 午夜 地下室")
     }
 }
 

@@ -177,7 +177,7 @@ final class ScreenplayPaperTextView: NSTextView {
         didSet { (textContainer as? ScreenplayPageTextContainer)?.singleEpisodePage = documentOptions.projectFormat == .shortDrama }
     }
     var productionOptions = ScreenplayProductionOptions()
-    /// The author's paper colour. It decides the sheet on screen; a page
+    /// The paper of the chosen theme. It decides the sheet on screen; a page
     /// colour left in an old document's options no longer does.
     var paperColor = ScreenplayPaperColor.white {
         didSet {
@@ -271,15 +271,15 @@ final class ScreenplayPaperTextView: NSTextView {
     }
 
     /// The colour panel never paints the script: ink comes from the element
-    /// styles. While the panel picks the paper colour, AppKit also sends the
-    /// colour here and the selected text would take it.
+    /// styles. While the panel picks a theme colour in 设置, AppKit also sends
+    /// the colour here and the selected text would take it.
     override func changeColor(_ sender: Any?) {}
 
     /// Moving the caret or typing loads the ink under it into the colour
-    /// panel. While the panel picks the paper colour, that would turn the
-    /// paper the colour of the text.
+    /// panel. While the panel is open for a theme colour, that would turn
+    /// the colour being edited into the colour of the text.
     override func updateFontPanel() {
-        if ScreenplayPaperColorPanel.shared.isAttached { return }
+        if NSColorPanel.sharedColorPanelExists, NSColorPanel.shared.isVisible { return }
         super.updateFontPanel()
     }
 
@@ -562,7 +562,7 @@ final class ScreenplayPaperTextView: NSTextView {
     private func drawPageFurniture(paper: NSRect, page: Int, label: String) {
         let options = documentOptions
         let font = NSFont(name: options.headerFontName, size: max(6, options.headerFontSize) * zoomScale) ?? .monospacedSystemFont(ofSize: max(6, options.headerFontSize) * zoomScale, weight: .regular)
-        let furnitureColor = (NSColor(studioHex: options.textColorHex) ?? .black).withAlphaComponent(0.62)
+        let furnitureColor = paperColor.ink(for: options.textColorHex).withAlphaComponent(0.62)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: furnitureColor]
         let slice = pageSlices.first { $0.id == page }
         let sceneParagraphs = cachedParagraphs().filter { $0.inferredType == .sceneHeading }
@@ -913,6 +913,7 @@ final class ScreenplayPaperTextView: NSTextView {
 }
 
 struct ScreenplayInchRuler: View {
+    @Environment(\.interfaceTypography) private var typography
     let zoom: Double
     let leftIndent: Double
     let rightBoundary: Double
@@ -935,8 +936,8 @@ struct ScreenplayInchRuler: View {
                 path.addLine(to: CGPoint(x: x, y: size.height))
                 context.stroke(path, with: .color(.secondary.opacity(0.5)), lineWidth: 0.5)
                 if tick % 8 == 0 {
-                    context.draw(Text("\(tick / 8)").font(.system(size: 8, design: .monospaced)).foregroundStyle(.secondary),
-                                 at: CGPoint(x: x, y: 6))
+                    context.draw(Text("\(tick / 8)").font(typography.font(.system(size: 8, design: .monospaced))).foregroundStyle(.secondary),
+                                 at: CGPoint(x: x, y: typography.pointSize(6)))
                 }
             }
             let left = draggingLeft == true ? (previewBoundary ?? leftIndent) : leftIndent
@@ -944,9 +945,9 @@ struct ScreenplayInchRuler: View {
             for inches in [left, right] {
                 let x = paperLeft + inches * 72 * zoom
                 var marker = Path()
-                marker.move(to: CGPoint(x: x - 4, y: 13))
-                marker.addLine(to: CGPoint(x: x + 4, y: 13))
-                marker.addLine(to: CGPoint(x: x, y: 18))
+                marker.move(to: CGPoint(x: x - 4, y: size.height - 7))
+                marker.addLine(to: CGPoint(x: x + 4, y: size.height - 7))
+                marker.addLine(to: CGPoint(x: x, y: size.height - 2))
                 marker.closeSubpath()
                 context.fill(marker, with: .color(.accentColor))
             }
@@ -977,7 +978,7 @@ struct ScreenplayInchRuler: View {
             })
         }
         .onDisappear { draggingLeft = nil; previewBoundary = nil }
-        .frame(height: 20)
+        .frame(height: typography.pointSize(20))
         .background(.bar)
         .help("拖动蓝色标记调整当前元素的左右边界")
         .accessibilityLabel("英寸标尺，当前元素左缩进 \(leftIndent.formatted())，右边界 \(rightBoundary.formatted())")

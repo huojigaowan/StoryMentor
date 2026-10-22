@@ -11,14 +11,14 @@ struct DeepSeekWebConnectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(provider == .geminiSafari ? "Gemini 网页连接" : "DeepSeek 网页连接").font(.headline)
+                Text(provider == .geminiSafari ? "Gemini 网页连接" : "DeepSeek 网页连接").interfaceFont(.headline)
                 Spacer()
                 Text(bridge.connectionStatus).foregroundStyle(bridge.needsLogin ? Color.secondary : Color.green)
             }
             Text("独立浏览器只使用一个页面，任务顺序执行，每次开启新对话。DeepSeek 智能搜索默认关闭，思考模式保持网页设置。应用和独立会话需保持运行。")
-                .font(.callout).foregroundStyle(.secondary)
+                .interfaceFont(.callout).foregroundStyle(.secondary)
             Text(bridge.observedModels[provider] ?? "模型与思考模式以当前网页为准，请在网页中选择需要的模式。")
-                .font(.caption).foregroundStyle(.secondary)
+                .interfaceFont(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("打开网页登录") {
                     isChecking = true
@@ -44,11 +44,11 @@ struct DeepSeekWebConnectionView: View {
                 GroupBox("待处理请求") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("来源：\((request.transport ?? .safariExtension).displayName)")
-                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .interfaceFont(.caption.weight(.medium)).foregroundStyle(.secondary)
                         Text(request.prompt).textSelection(.enabled).lineLimit(5)
                         if let response = request.response, !response.isEmpty {
                             Text("已收到 \(response.count) 字，完整回复通过检查后才会成为候选。")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .interfaceFont(.caption).foregroundStyle(.secondary)
                         }
                         HStack {
                             if request.status == .submitted || request.status == .submitting || request.status == .interrupted {
@@ -70,7 +70,7 @@ struct DeepSeekWebConnectionView: View {
                     }
                 }
             }
-            if !connectionError.isEmpty { Text(connectionError).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
+            if !connectionError.isEmpty { Text(connectionError).interfaceFont(.caption).foregroundStyle(.orange).textSelection(.enabled) }
         }
         .padding()
         .task(id: provider.rawValue) {

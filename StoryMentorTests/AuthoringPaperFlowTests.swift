@@ -4,12 +4,63 @@ import SwiftUI
 import Testing
 @testable import StoryMentor
 
-/// Drives the real screenplay page — formal editor, composer, canned stroke,
-/// trial paper — in a window, and checks that nothing but an explicit keep
-/// ever reaches the formal text.
+/// Drives the real screenplay page — formal editor, canned stroke, trial
+/// paper — in a window, and checks that nothing but an explicit keep ever
+/// reaches the formal text.
 @MainActor
 @Suite(.serialized)
 struct AuthoringPaperFlowTests {
+    @Test func tryingAnotherVersionReplacesTheTrialEditorAndKeepsFormalText() async throws {
+        try await checkTryingAnotherVersion(overlappingPreview: false)
+    }
+
+    @Test func tryingAnotherVersionStillWorksAfterAnotherPreviewCloses() async throws {
+        try await checkTryingAnotherVersion(overlappingPreview: true)
+    }
+
+    private func checkTryingAnotherVersion(overlappingPreview: Bool) async throws {
+        let original = "INT. ROOM - DAY\n\n她等待。\n\n他看着窗外。\n\n尾声。"
+        let page = try PaperHarness(text: original)
+        defer { page.close() }
+        await page.waitForPage()
+        page.formalController.selectRange((original as NSString).range(of: "她等待。\n\n他看着窗外。"))
+        try await page.sendStroke("让他嘴硬", scope: .selection)
+        try await page.waitForTrial()
+
+        if overlappingPreview {
+            // Another suite can finish its preview while this page is still open.
+            let otherPage = try PaperHarness(text: "")
+            // Loaded first: its page reads its own store, gone once it closes.
+            await otherPage.waitForPage()
+            otherPage.close()
+            page.window.makeKeyAndOrderFront(nil)
+            try #require(CreativePreviewClient.isEnabled, "Closing another preview must not disable this page's canned AI")
+        }
+        for _ in 0..<3 {
+            let oldID = try #require(page.desk.projection?.bufferID)
+            let oldPaper = try #require(page.trialPaper)
+            // 再试一版 has no button any more; the round still can, for a trial on the paper.
+            let session = try #require(page.desk.debugSession)
+            session.tryAnother(settings: AISettingsStore())
+            await page.waitFor(seconds: 8) {
+                page.desk.debugSession?.isSending == false
+                    && page.desk.projection != nil
+                    && page.desk.projection?.bufferID != oldID
+                    && page.trialPaper != nil
+                    && page.trialPaper !== oldPaper
+                    && page.papers.count == 2
+            }
+            #expect(page.desk.projection?.bufferID != oldID)
+            #expect(page.trialPaper !== oldPaper)
+            #expect(page.trialPaper?.string == page.desk.projectionText)
+            #expect(page.desk.projectionController.flushEditing() == page.desk.projectionText)
+            #expect(page.formalPaper?.string == original)
+            #expect(page.project.screenplayText == original)
+            #expect(page.desk.debugSession?.hasManualEdits == false)
+        }
+        #expect(try page.revisionSources() == [.ai, .ai, .ai, .ai])
+    }
+
     @Test func aBeginningStrokeOpensOnThePaperAndLeavesTheFormalTextAlone() async throws {
         let page = try PaperHarness(text: "")
         defer { page.close() }
@@ -275,13 +326,13 @@ private final class PaperHarness {
     /// page) change which fields and papers are on the page. Pin them.
     private static let pinnedDefaults = ["storymentor.planning.mode": ScreenplayPlanningMode.script.rawValue] as [String: Any]
     private var savedDefaults: [String: Any?] = [:]
+    private let previewToken: UUID
 
     init(text: String) throws {
         for (key, value) in Self.pinnedDefaults {
             savedDefaults[key] = UserDefaults.standard.object(forKey: key)
             UserDefaults.standard.set(value, forKey: key)
         }
-        CreativePreviewClient.isForcedForTesting = true
         container = try ModelContainer(for: StoryProject.self, StoryEpisode.self, ScreenplayWorkspaceState.self,
                                        configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         container.mainContext.autosaveEnabled = false
@@ -293,7 +344,10 @@ private final class PaperHarness {
         project.screenplayText = text
         container.mainContext.insert(project)
         try ProjectPersistenceStore.savePendingChanges(in: container.mainContext)
+        // A stroke goes out only once the 作品框架 says what kind of drama this is.
+        try #require(WorkFrameStore.shared.save(WorkFrame(genre: "现代都市剧"), for: project.id))
         formalController = FountainEditorController()
+        previewToken = CreativePreviewClient.beginTesting()
         let root = MinimalScreenplayDocumentView(project: project, documents: [project], writingSeed: .constant(""),
             onCreateDocument: { nil }, onSelectDocument: { _ in }, onRenameDocument: { _ in },
             desk: desk, editorController: formalController)
@@ -323,22 +377,13 @@ private final class PaperHarness {
         await settle(0.3)
     }
 
-    /// Opens the composer, types like a person (committed text), presses Return.
+    /// Sends a 试一笔 through the page's own send path. Its composer is no
+    /// longer shown (看一眼 took its place); trials already made stay on the
+    /// paper, and these tests are about keeping, setting aside and undoing them.
     func sendStroke(_ text: String, scope: CreativeCaptureScope) async throws {
         await waitForPage()
-        desk.composerScope = scope
-        desk.isComposing = true
-        await settle()
-        let composer = try #require(composerInput(), "composer input missing")
-        #expect(window.makeFirstResponder(composer))
-        if !text.isEmpty {
-            (composer as? any NSTextInputClient)?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-        }
-        await settle()
-        #expect(desk.composerText == text)
-        trace("typed")
-        window.sendEvent(key("\r", code: 36))
-        trace("after return")
+        desk.debugStroke = .init(text: text, scope: scope)
+        trace("sent")
         await settle(0.2)
     }
 
@@ -453,8 +498,9 @@ private final class PaperHarness {
 
     func close() {
         for (key, value) in savedDefaults { UserDefaults.standard.set(value, forKey: key) }
-        CreativePreviewClient.isForcedForTesting = false
+        CreativePreviewClient.endTesting(previewToken)
         CreativePreviewClient.beginningForTesting = nil
+        WorkFrameStore.shared.forget(project.id)
         window.orderOut(nil)
         window.close()
     }

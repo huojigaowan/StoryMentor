@@ -40,7 +40,7 @@ nonisolated extension WorkshopArea {
         case .genre, .premise, .theme, .conflict, .rule, .ending: .global
         case .world, .characters, .relationships, .viewpoint: .architecture
         case .synopsis, .structure, .events, .storyline, .timeline, .information: .story
-        case .outline: .episode
+        case .outline, .sequence: .episode
         case .scenes, .location, .prop: .scene
         case .expression, .manuscript: .detail
         }
@@ -56,7 +56,7 @@ nonisolated extension WorkshopArea {
         .genre, .premise, .theme, .conflict, .rule, .ending,
         .world, .characters, .relationships, .viewpoint,
         .synopsis, .structure, .events, .storyline, .timeline, .information,
-        .outline,
+        .outline, .sequence,
         .scenes, .location, .prop,
         .expression, .manuscript
     ]

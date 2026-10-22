@@ -8,6 +8,8 @@ enum ManuscriptExport {
         var name: String
         var data: Data
         var watermark: String
+        /// 合订成一份时，这一份在 PDF 目录里的名字。
+        var outlineTitle: String? = nil
     }
 
     static func charactersFile(projectTitle: String, characters: [CanonCharacter]) -> File {
@@ -22,12 +24,50 @@ enum ManuscriptExport {
         document(project.title, part: "第\(episode.ordinal)集", body: episodeBody(episode, project: project, names: names))
     }
 
-    static func episodeSliceFile(projectTitle: String, episode: EpisodeSlice, names: Set<String>) -> File {
-        let body = NSMutableAttributedString()
+    /// Export the live document without reparsing it through the fixed manuscript template.
+    static func screenplayFile(
+        projectTitle: String,
+        part: String,
+        text: String,
+        assignments: [ScreenplayParagraphElementAssignment],
+        styles: [ScreenplayElementStyleDefinition],
+        document: ScreenplayDocumentOptions,
+        production: ScreenplayProductionOptions
+    ) throws -> File {
+        guard let data = ScreenplayPrintRenderer.render(
+            text: text, assignments: assignments, styles: styles,
+            document: document, production: production, settings: .init()
+        ), let pdf = PDFDocument(data: data), pdf.pageCount > 0 else {
+            throw WorkbenchError.message("无法生成正文 PDF。")
+        }
+        return File(name: filename(projectTitle, part), data: data, watermark: document.watermarkText)
+    }
+
+    static func episodeSliceFile(projectTitle: String, episode: EpisodeSlice, names: Set<String>, watermark: String = "") -> File {
         let canonical = "第\(episode.ordinal)集"
         let title = episode.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let heading = title.isEmpty || title == canonical || title == "第 \(episode.ordinal) 集"
             ? canonical : (title.hasPrefix(canonical) ? title : canonical + " · " + title)
+        let part = "04-第" + String(format: "%03d", episode.ordinal) + "集"
+        // 有正文的集按这一集自己的元素样式和文档选项排打印版，分页、(MORE)、(CONT'D)
+        // 和“导出本集 PDF”一样。标题页属于整部剧，这里不重复；水印用这次交付的。
+        if !episode.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let print = episode.print ?? EpisodePrint()
+            var document = print.document
+            document.titlePageEnabled = false
+            document.watermarkText = watermark.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = ScreenplayPrintRenderer.render(
+                text: episode.text, assignments: print.assignments, styles: print.styles,
+                document: document, production: print.production, settings: .init()
+            ), let pdf = PDFDocument(data: data), pdf.pageCount > 0 {
+                let kicker = projectTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                return File(name: filename(kicker.isEmpty ? ProductIdentity.displayName : kicker, part),
+                            data: stamp(data, exportID: UUID()),
+                            watermark: document.watermarkText,
+                            outlineTitle: heading)
+            }
+        }
+        let body = NSMutableAttributedString()
         body.append(block(heading, .h1))
         body.append(block("状态：" + episode.status, .note))
         if episode.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -35,7 +75,17 @@ enum ManuscriptExport {
         } else {
             body.append(fountainBody(FountainParser.finalDraftEditorText(episode.text), names: names))
         }
-        return document(projectTitle, part: "04-第" + String(format: "%03d", episode.ordinal) + "集", body: body)
+        var file = document(projectTitle, part: part, body: body, watermark: watermark)
+        file.outlineTitle = heading
+        return file
+    }
+
+    /// 一集打印版要用的东西：作者的元素指定、元素样式和文档选项。没有时用默认的标准剧本版式。
+    struct EpisodePrint {
+        var assignments: [ScreenplayParagraphElementAssignment] = []
+        var styles: [ScreenplayElementStyleDefinition] = []
+        var document = ScreenplayDocumentOptions()
+        var production: ScreenplayProductionOptions = .standard
     }
 
     /// One episode inside the combined manuscript. Status is shown to the reader; empty text stays empty.
@@ -44,6 +94,8 @@ enum ManuscriptExport {
         var title: String
         var status: String
         var text: String
+        /// 有正文时按它排打印版。
+        var print: EpisodePrint? = nil
     }
 
     /// Characters, outline, and the first five episodes in one PDF. Existing per-page exports stay separate.
@@ -69,8 +121,8 @@ enum ManuscriptExport {
         return document(projectTitle, part: "前5集合订", body: body)
     }
 
-    static func plainFile(projectTitle: String, part: String, markdown: String, lead: String) -> File {
-        document(projectTitle, part: part, body: markdownBody(markdown, lead: lead))
+    static func plainFile(projectTitle: String, part: String, markdown: String, lead: String, watermark: String = "") -> File {
+        document(projectTitle, part: part, body: markdownBody(markdown, lead: lead), watermark: watermark)
     }
 
     static func characterNames(store: LockedBundleStore) -> Set<String> {
@@ -78,22 +130,21 @@ enum ManuscriptExport {
         return Set(characters.flatMap { [$0.name] + $0.aliases })
     }
 
-    private static func document(_ projectTitle: String, part: String, body: NSAttributedString) -> File {
+    private static func document(_ projectTitle: String, part: String, body: NSAttributedString, watermark: String = "") -> File {
         let title = projectTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let kicker = title.isEmpty ? ProductIdentity.displayName : title
-        let watermark = "\(kicker) · \(ProductIdentity.displayName)"
+        let watermark = watermark.trimmingCharacters(in: .whitespacesAndNewlines)
         let exportID = UUID()
         let rendered = render(kicker: kicker, document: part, body: body, watermark: watermark)
         return File(name: filename(kicker, part), data: stamp(rendered, exportID: exportID), watermark: watermark)
     }
 
-    /// Puts the export id in document info. This is not a hidden guarantee; the visible watermark is the page text.
+    /// Keep export tracking in PDF metadata, without adding text to the page.
     private static func stamp(_ data: Data, exportID: UUID) -> Data {
         guard let document = PDFDocument(data: data) else { return data }
         var attributes = document.documentAttributes ?? [:]
         attributes[PDFDocumentAttribute.creatorAttribute] = ProductIdentity.displayName
         attributes[PDFDocumentAttribute.keywordsAttribute] = ["\(ProductIdentity.displayName)导出", exportID.uuidString]
-        attributes[PDFDocumentAttribute.subjectAttribute] = "可见水印不保证无法去除"
         document.documentAttributes = attributes
         return document.dataRepresentation() ?? data
     }
@@ -119,16 +170,22 @@ enum ManuscriptExport {
     /// 让作者选一个文件夹。面板默认打开桌面；沙盒只有在作者选定之后才能写入。
     @MainActor
     static func promptAndWrite(_ file: File) throws -> URL? {
+        try promptAndWrite([file])?.first
+    }
+
+    /// 几份文件写进作者选的同一个文件夹。
+    @MainActor
+    static func promptAndWrite(_ files: [File]) throws -> [URL]? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "导出到这里"
-        panel.message = "将把「\(file.name)」写入所选文件夹。PDF 页面上有可见水印，不保证无法去除。"
+        panel.message = "将把" + files.map { "「\($0.name)」" }.joined(separator: "和") + "写入所选文件夹。"
         panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let folder = panel.url else { return nil }
-        return try write([file], to: folder).first
+        return try write(files, to: folder)
     }
 
     static func filename(_ title: String, _ part: String) -> String {
@@ -304,7 +361,6 @@ enum ManuscriptExport {
                 if visible.length == 0 { context.endPDFPage(); context.closePDF(); return Data() }
             }
             drawWatermark(watermark, pageWidth: pageWidth, pageHeight: pageHeight, in: context)
-            drawDisclaimer(margin: margin, in: context)
             context.endPDFPage()
             page += 1
         } while location < total
@@ -334,6 +390,7 @@ enum ManuscriptExport {
     }
 
     private static func drawWatermark(_ text: String, pageWidth: CGFloat, pageHeight: CGFloat, in context: CGContext) {
+        guard !text.isEmpty else { return }
         let font = NSFont.systemFont(ofSize: 42, weight: .semibold)
         let color = NSColor.black.withAlphaComponent(0.12)
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
@@ -347,17 +404,4 @@ enum ManuscriptExport {
         context.restoreGState()
     }
 
-    private static func drawDisclaimer(margin: CGFloat, in context: CGContext) {
-        let font = NSFont.systemFont(ofSize: 8)
-        let color = NSColor(srgbRed: 0.4, green: 0.4, blue: 0.4, alpha: 1)
-        let line = CTLineCreateWithAttributedString(NSAttributedString(
-            string: "可见水印嵌在页面中，不保证无法去除",
-            attributes: [.font: font, .foregroundColor: color]
-        ))
-        context.saveGState()
-        context.textMatrix = .identity
-        context.textPosition = CGPoint(x: margin, y: 28)
-        CTLineDraw(line, context)
-        context.restoreGState()
-    }
 }

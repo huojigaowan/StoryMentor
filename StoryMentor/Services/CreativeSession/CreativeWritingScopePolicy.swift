@@ -63,6 +63,14 @@ nonisolated enum CreativeWritingScopePolicy {
                 throw WorkbenchError.message("正文还是空白，请先从一个想法起戏。")
             }
         }
+        if goal.reach == .bridge {
+            // 首尾帧 joins what the author wrote on both sides of the caret.
+            let value = text as NSString
+            let after = value.substring(from: min(value.length, range.location))
+            guard !after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw WorkbenchError.message("首尾帧要把光标放在你写好的开头和结尾之间；光标后面还没有结尾。")
+            }
+        }
         guard (goal.stopAt?.utf16.count ?? 0) <= maximumStopAtUTF16 else {
             throw WorkbenchError.message("请用 2,000 字符以内描述这次想写到的事件。")
         }

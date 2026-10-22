@@ -18,9 +18,6 @@ enum ConsistencyReviewService {
     - unity：前5集正文、已采用的整段剧本、人设三者是否同一套事实。姓名、身份、关系、关键说法有一处不一致就 block。
     - plausibility：剧情是否合理。奇怪、说不通、违反常理的情节必须 block，不能因为像戏剧冲突就放行。
     """
-    static func wholePlayReviewID(_ projectID: UUID) -> UUID {
-        CanonRegistryStore.identity(namespace: projectID.uuidString, value: "review:whole-play")
-    }
     static func context(
         _ project: StoryProject,
         preferred: [UUID: String] = [:],

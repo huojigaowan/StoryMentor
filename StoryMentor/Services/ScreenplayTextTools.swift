@@ -60,7 +60,7 @@ enum ScreenplayCueName {
 
 /// 字数与估算篇幅。字数规则与状态栏一致：中文每字计 1，英文每词计 1。
 enum ScreenplayTextMetrics {
-    static func wordCount(_ text: String) -> Int {
+    nonisolated static func wordCount(_ text: String) -> Int {
         var count = 0
         var inWord = false
         for scalar in text.unicodeScalars {
@@ -94,6 +94,34 @@ enum ScreenplayTextMetrics {
     static func estimatedPages(_ paragraphs: [ScreenplayResolvedParagraph]) -> Double {
         let lines = paragraphs.reduce(0) { $0 + estimatedLines(for: $1) + 1 }
         return Double(lines) / 55
+    }
+}
+
+// MARK: - 替换
+
+/// 正文里的一处替换。几处替换一起交给编辑器，是一次原生撤销；每一处只换自己那几个字，
+/// 前后的段落和它们的元素指定不动。
+struct ScreenplayTextReplacement: Hashable {
+    let range: NSRange
+    let replacement: String
+
+    /// 两段文字不同的那一截。前后相同的部分不动，没改到的段落的元素样式就留在原处。
+    static func difference(from old: String, to new: String) -> ScreenplayTextReplacement? {
+        let a = old as NSString, b = new as NSString
+        guard !a.isEqual(to: new) else { return nil }
+        var prefix = 0
+        let shorter = min(a.length, b.length)
+        while prefix < shorter, a.character(at: prefix) == b.character(at: prefix) { prefix += 1 }
+        // 不把一个由两个 UTF-16 单元组成的字切开。
+        if prefix > 0, UTF16.isLeadSurrogate(a.character(at: prefix - 1)) { prefix -= 1 }
+        var suffix = 0
+        while suffix < shorter - prefix,
+              a.character(at: a.length - 1 - suffix) == b.character(at: b.length - 1 - suffix) { suffix += 1 }
+        if suffix > 0, UTF16.isTrailSurrogate(a.character(at: a.length - suffix)) { suffix -= 1 }
+        return ScreenplayTextReplacement(
+            range: NSRange(location: prefix, length: a.length - prefix - suffix),
+            replacement: b.substring(with: NSRange(location: prefix, length: b.length - prefix - suffix))
+        )
     }
 }
 
@@ -163,6 +191,11 @@ enum ScreenplayFinder {
         return true
     }
 
+    /// 交给编辑器的替换，一次撤销。
+    static func replacements(_ matches: [ScreenplayFindMatch], with replacement: String) -> [ScreenplayTextReplacement] {
+        matches.map { ScreenplayTextReplacement(range: $0.range, replacement: replacement) }
+    }
+
     /// 从后往前替换，前面的范围不会因为后面的替换而移动。
     static func replacing(_ matches: [ScreenplayFindMatch], in text: String, with replacement: String) -> String {
         let result = NSMutableString(string: text)
@@ -175,29 +208,231 @@ enum ScreenplayFinder {
 
 // MARK: - 角色全局改名
 
+/// 人物改名：正文里这个名字出现的每一处都改，人物行、对白、动作、场景标题都算。
+/// 中文名逐字找，但不拆开更长的人物名（改“李明”不碰“李明亮”）；单字名只改人物行，
+/// 单字在别的词里太常见。英文名只认整词，大小写跟着原处（JOHN → MIKE，John → Mike）。
 enum ScreenplayCharacterRenamer {
-    /// 只改人物行上的名字，对白和动作里出现的同名字不动。
+    struct Occurrence: Equatable {
+        let range: NSRange
+        let paragraphIndex: Int
+        let isCue: Bool
+    }
+
+    /// `others` 是全剧的人物名，其中包含这个名字的更长名字出现的地方不动。
+    static func occurrences(
+        of name: String,
+        in text: String,
+        paragraphs: [ScreenplayResolvedParagraph],
+        protecting others: [String] = []
+    ) -> [Occurrence] {
+        let from = name.trimmingCharacters(in: .whitespaces)
+        guard !from.isEmpty else { return [] }
+        let value = text as NSString
+        if isSingleIdeograph(from) {
+            return paragraphs.compactMap { paragraph in
+                guard paragraph.type == .character, ScreenplayCueName.name(from: paragraph.text) == from else { return nil }
+                let raw = value.substring(with: clamped(paragraph.range, to: value.length))
+                guard let inner = nameRange(inCue: raw, name: from) else { return nil }
+                return Occurrence(range: NSRange(location: paragraph.range.location + inner.location, length: inner.length),
+                                  paragraphIndex: paragraph.index, isCue: true)
+            }
+        }
+        let length = (from as NSString).length
+        let protected = others
+            .filter { ($0 as NSString).length > length && $0.range(of: from, options: .caseInsensitive) != nil }
+            .flatMap { ranges(of: $0, in: value) }
+        return ranges(of: from, in: value).compactMap { range in
+            guard !protected.contains(where: { NSIntersectionRange($0, range).length == range.length }),
+                  let paragraph = paragraph(containing: range.location, in: paragraphs) else { return nil }
+            return Occurrence(range: range, paragraphIndex: paragraph.index, isCue: paragraph.type == .character)
+        }
+    }
+
     static func rename(
         _ oldName: String,
         to newName: String,
         in text: String,
-        paragraphs: [ScreenplayResolvedParagraph]
+        paragraphs: [ScreenplayResolvedParagraph],
+        protecting others: [String] = []
     ) -> (text: String, count: Int) {
-        let from = oldName.trimmingCharacters(in: .whitespaces)
-        let to = newName.trimmingCharacters(in: .whitespaces)
-        guard !from.isEmpty, !to.isEmpty, from != to else { return (text, 0) }
-        let value = text as NSString
-        var ranges: [NSRange] = []
-        for paragraph in paragraphs where paragraph.type == .character {
-            let raw = value.substring(with: clamped(paragraph.range, to: value.length))
-            guard let inner = nameRange(inCue: raw, name: from) else { continue }
-            ranges.append(NSRange(location: paragraph.range.location + inner.location, length: inner.length))
-        }
+        let edits = replacements(oldName, to: newName, in: text, paragraphs: paragraphs, protecting: others)
         let result = NSMutableString(string: text)
-        for range in ranges.sorted(by: { $0.location > $1.location }) {
-            result.replaceCharacters(in: range, with: to)
+        for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
+            result.replaceCharacters(in: edit.range, with: edit.replacement)
         }
-        return (result as String, ranges.count)
+        return (result as String, edits.count)
+    }
+
+    /// 每一处要换掉的名字。新名字不能带换行，否则会多出段落。
+    static func replacements(
+        _ oldName: String,
+        to newName: String,
+        in text: String,
+        paragraphs: [ScreenplayResolvedParagraph],
+        protecting others: [String] = []
+    ) -> [ScreenplayTextReplacement] {
+        replacements([oldName], to: newName, in: text, paragraphs: paragraphs, protecting: others)
+    }
+
+    /// 几种写法（“沈青颜”“沈清晏”）一起改成同一个新名字。
+    static func replacements(
+        _ oldNames: [String],
+        to newName: String,
+        in text: String,
+        paragraphs: [ScreenplayResolvedParagraph],
+        protecting others: [String] = []
+    ) -> [ScreenplayTextReplacement] {
+        hits(oldNames, to: newName, in: text, paragraphs: paragraphs, protecting: others).map(\.edit)
+    }
+
+    /// 别的分集：按那一集自己的元素指定找段落，改完把改过的段落上的指定跟到新文字上，
+    /// 免得手动指定的元素改名后掉回推断。
+    static func renaming(
+        _ oldNames: [String],
+        to newName: String,
+        in text: String,
+        paragraphs: [ScreenplayResolvedParagraph]? = nil,
+        assignments: [ScreenplayParagraphElementAssignment],
+        styles: [ScreenplayElementStyleDefinition],
+        protecting others: [String] = []
+    ) -> (text: String, assignments: [ScreenplayParagraphElementAssignment], count: Int) {
+        let resolved = paragraphs ?? ScreenplayElementResolver.paragraphs(in: text, assignments: assignments, styles: styles)
+        let found = hits(oldNames, to: newName, in: text, paragraphs: resolved, protecting: others)
+        guard !found.isEmpty else { return (text, assignments, 0) }
+        let result = NSMutableString(string: text)
+        for hit in found.sorted(by: { $0.edit.range.location > $1.edit.range.location }) {
+            result.replaceCharacters(in: hit.edit.range, with: hit.edit.replacement)
+        }
+        let renamed = result as String
+        let renamedIndices = Set(found.map(\.paragraphIndex))
+        let before = FountainParser.paragraphs(in: text)
+        let after = Dictionary(FountainParser.paragraphs(in: renamed).map { ($0.index, $0.trimmedText) },
+                               uniquingKeysWith: { first, _ in first })
+        let lookup = ScreenplayParagraphAssignmentReconciler.AssignmentLookup(
+            assignments: assignments,
+            validStyleIDs: Set(styles.map(\.id)),
+            prefixWindow: 2,
+            liveFingerprints: Set(before.map(\.trimmedText))
+        )
+        var updated = assignments
+        for paragraph in before where renamedIndices.contains(paragraph.index) {
+            guard let match = lookup.match(paragraph),
+                  let position = updated.firstIndex(where: { $0.id == match.id }),
+                  let fingerprint = after[paragraph.index] else { continue }
+            updated[position].paragraphIndex = paragraph.index
+            updated[position].textFingerprint = fingerprint
+        }
+        return (renamed, updated, found.count)
+    }
+
+    static func renaming(
+        _ oldName: String,
+        to newName: String,
+        in text: String,
+        assignments: [ScreenplayParagraphElementAssignment],
+        styles: [ScreenplayElementStyleDefinition]
+    ) -> (text: String, assignments: [ScreenplayParagraphElementAssignment], count: Int) {
+        renaming([oldName], to: newName, in: text, assignments: assignments, styles: styles)
+    }
+
+    /// 英文名的大小写跟着原处：全大写的地方用全大写；别处作者打的若全是大写或全是小写，
+    /// 就改成首字母大写。中文名照作者打的。
+    static func adapted(_ newName: String, to matched: String) -> String {
+        let letters = matched.filter { $0.isUppercase || $0.isLowercase }
+        guard !letters.isEmpty else { return newName }
+        if letters.count > 1, letters.allSatisfy(\.isUppercase) { return newName.uppercased() }
+        if newName == newName.uppercased() || newName == newName.lowercased() { return newName.capitalized }
+        return newName
+    }
+
+    private static func hits(
+        _ oldNames: [String],
+        to newName: String,
+        in text: String,
+        paragraphs: [ScreenplayResolvedParagraph],
+        protecting others: [String]
+    ) -> [(edit: ScreenplayTextReplacement, paragraphIndex: Int)] {
+        let to = newName.trimmingCharacters(in: .whitespaces)
+        guard !to.isEmpty, !to.contains(where: \.isNewline) else { return [] }
+        let value = text as NSString
+        var found: [(edit: ScreenplayTextReplacement, paragraphIndex: Int)] = []
+        for name in oldNames {
+            let from = name.trimmingCharacters(in: .whitespaces)
+            guard !from.isEmpty, from != to else { continue }
+            for occurrence in occurrences(of: from, in: text, paragraphs: paragraphs, protecting: others) {
+                let matched = value.substring(with: occurrence.range)
+                let replacement = adapted(to, to: matched)
+                guard replacement != matched else { continue }
+                found.append((ScreenplayTextReplacement(range: occurrence.range, replacement: replacement),
+                              occurrence.paragraphIndex))
+            }
+        }
+        // 几种写法在同一处重叠时只改先出现的那个。
+        found.sort { $0.edit.range.location < $1.edit.range.location }
+        var result: [(edit: ScreenplayTextReplacement, paragraphIndex: Int)] = []
+        var end = 0
+        for hit in found where hit.edit.range.location >= end {
+            result.append(hit)
+            end = NSMaxRange(hit.edit.range)
+        }
+        return result
+    }
+
+    /// 名字在全文的位置：照写的、全大写、首字母大写三种写法。
+    private static func ranges(of name: String, in value: NSString) -> [NSRange] {
+        var variants: [String] = []
+        for variant in [name, name.uppercased(), name.capitalized] where !variants.contains(variant) {
+            variants.append(variant)
+        }
+        var found = Set<NSRange>()
+        for variant in variants {
+            var location = 0
+            while location < value.length {
+                let range = value.range(of: variant, options: .literal,
+                                        range: NSRange(location: location, length: value.length - location))
+                guard range.location != NSNotFound, range.length > 0 else { break }
+                if isWhole(range, in: value) { found.insert(range) }
+                location = NSMaxRange(range)
+            }
+        }
+        return found.sorted { $0.location < $1.location }
+    }
+
+    /// 名字两头若是英文这类用空格分词的字母，旁边不能紧挨着同类字母。
+    private static func isWhole(_ range: NSRange, in value: NSString) -> Bool {
+        let first = value.character(at: range.location)
+        if isWordLetter(first), range.location > 0, isWordLetter(value.character(at: range.location - 1)) { return false }
+        let end = NSMaxRange(range)
+        if isWordLetter(value.character(at: end - 1)), end < value.length, isWordLetter(value.character(at: end)) { return false }
+        return true
+    }
+
+    private static func isWordLetter(_ unit: unichar) -> Bool {
+        guard unit < 0x2E80, let scalar = Unicode.Scalar(unit) else { return false }
+        return CharacterSet.alphanumerics.contains(scalar)
+    }
+
+    private static func isSingleIdeograph(_ name: String) -> Bool {
+        name.count == 1 && name.unicodeScalars.contains { $0.properties.isIdeographic }
+    }
+
+    /// 段落范围按顺序排、首尾相接（含换行），二分找到所在的那一段。
+    private static func paragraph(containing location: Int,
+                                  in paragraphs: [ScreenplayResolvedParagraph]) -> ScreenplayResolvedParagraph? {
+        var low = 0
+        var high = paragraphs.count - 1
+        while low <= high {
+            let middle = (low + high) / 2
+            let range = paragraphs[middle].range
+            if location < range.location {
+                high = middle - 1
+            } else if location >= NSMaxRange(range) {
+                low = middle + 1
+            } else {
+                return paragraphs[middle]
+            }
+        }
+        return nil
     }
 
     /// 人物行开头的名字（可带 `@` 标记），名字后面只能是空白或括号扩展。
@@ -235,6 +470,124 @@ enum ScreenplayCharacterRenamer {
     }
 }
 
+/// 改名面板打开时读一次：全剧每一集的文字和段落，当前这一集在前、用编辑器里最新的文字。
+struct ScreenplayCharacterRenameSurvey {
+    struct Episode {
+        let isCurrent: Bool
+        let text: String
+        let paragraphs: [ScreenplayResolvedParagraph]
+    }
+
+    struct Count: Equatable {
+        var current = 0
+        var others = 0
+        var otherEpisodes = 0
+        var total: Int { current + others }
+    }
+
+    let episodes: [Episode]
+    /// 全剧的人物：当前这一集的在前，其余按分集顺序。
+    let speakers: [String]
+
+    init(episodes: [Episode]) {
+        self.episodes = episodes
+        speakers = Self.speakers(in: episodes.map(\.paragraphs))
+    }
+
+    static func speakers(in episodes: [[ScreenplayResolvedParagraph]]) -> [String] {
+        var seen = Set<String>()
+        var names: [String] = []
+        for paragraphs in episodes {
+            for name in ScreenplayReports.speakers(in: paragraphs) where seen.insert(name).inserted {
+                names.append(name)
+            }
+        }
+        return names
+    }
+
+    func count(of name: String) -> Count {
+        count(of: [name])
+    }
+
+    func count(of names: [String]) -> Count {
+        var count = Count()
+        for episode in episodes {
+            let found = names.reduce(0) { total, name in
+                total + ScreenplayCharacterRenamer.occurrences(
+                    of: name, in: episode.text, paragraphs: episode.paragraphs, protecting: speakers).count
+            }
+            if episode.isCurrent {
+                count.current += found
+            } else if found > 0 {
+                count.others += found
+                count.otherEpisodes += 1
+            }
+        }
+        return count
+    }
+
+    struct SoundAlike: Identifiable, Equatable {
+        let name: String
+        let count: Int
+        /// 自己也上过人物行：多半是另一个人物，默认不一起改。
+        let isSpeaker: Bool
+        var id: String { name }
+    }
+
+    /// 同姓、读音相同（不计声调）的其他写法，例如“沈青颜”和“沈清晏”：AI 写的稿子里
+    /// 同一个人常有几种写法。只看中文名，两个字以上。
+    func soundAlikes(of name: String) -> [SoundAlike] {
+        let from = name.trimmingCharacters(in: .whitespaces)
+        let units = Array(from.utf16)
+        guard units.count >= 2, from.unicodeScalars.count == units.count,
+              from.unicodeScalars.allSatisfy(\.properties.isIdeographic) else { return [] }
+        var reading = ChineseReading()
+        let target = units.map { reading.syllable($0) }
+        guard !target.contains(where: \.isEmpty) else { return [] }
+        let surname = String(utf16CodeUnits: [units[0]], count: 1)
+        var candidates = Set<String>()
+        for episode in episodes {
+            let value = episode.text as NSString
+            var location = 0
+            while location < value.length {
+                let found = value.range(of: surname, options: .literal,
+                                        range: NSRange(location: location, length: value.length - location))
+                guard found.location != NSNotFound, found.location + units.count <= value.length else { break }
+                location = found.location + 1
+                var window = [units[0]]
+                for offset in 1..<units.count {
+                    let unit = value.character(at: found.location + offset)
+                    guard unit == units[offset] || reading.syllable(unit) == target[offset] else { break }
+                    window.append(unit)
+                }
+                if window.count == units.count, window != units {
+                    candidates.insert(String(utf16CodeUnits: window, count: window.count))
+                }
+            }
+        }
+        return candidates
+            .map { SoundAlike(name: $0, count: count(of: $0).total, isSpeaker: speakers.contains($0)) }
+            .filter { $0.count > 0 }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
+    }
+}
+
+/// 一个汉字不带声调的拼音，读过的记下来。
+private struct ChineseReading {
+    private var cache: [unichar: String] = [:]
+
+    mutating func syllable(_ unit: unichar) -> String {
+        if let known = cache[unit] { return known }
+        var result = ""
+        if let scalar = Unicode.Scalar(unit), scalar.properties.isIdeographic {
+            result = String(Character(scalar)).applyingTransform(.mandarinToLatin, reverse: false)?
+                .applyingTransform(.stripDiacritics, reverse: false)?.lowercased() ?? ""
+        }
+        cache[unit] = result
+        return result
+    }
+}
+
 // MARK: - 大小写
 
 enum ScreenplayCaseTransform: String, CaseIterable, Identifiable {
@@ -265,31 +618,92 @@ enum ScreenplayCaseTransform: String, CaseIterable, Identifiable {
 
 struct ScreenplaySceneSlice: Identifiable {
     var id: Int { number }
-    /// 从 1 开始。
+    /// 写了场景标题的场从 1 开始，和侧栏“这一集的场次”的序号一样。第一个场景标题之前的
+    /// 文字（全文没有场景标题时就是整篇）编号为 0。
     let number: Int
     let heading: String
     let location: String?
     let paragraphs: [ScreenplayResolvedParagraph]
 
     var hasHeading: Bool { heading != FountainSceneSnapshot.untitledHeading }
+
+    /// 列表里的名字：“第3场”，或“场景标题之前”。
+    var title: String { Self.title(number) }
+
+    static func title(_ number: Int) -> String {
+        number == 0 ? "场景标题之前" : "第\(number)场"
+    }
+
+    /// 报告表格里的场号。
+    static func cell(_ number: Int) -> String {
+        number == 0 ? "—" : "\(number)"
+    }
 }
 
 enum ScreenplayScenes {
-    /// 每个场景标题开始新的一场；第一个标题之前的内容自成一场，标题为占位。
+    /// 每个场景标题开始新的一场。第一个标题之前有文字时，那些文字自成第 0 场，标题为占位；
+    /// 只有空行时不算一场。
     static func split(_ paragraphs: [ScreenplayResolvedParagraph]) -> [ScreenplaySceneSlice] {
-        var groups: [(heading: String?, body: [ScreenplayResolvedParagraph])] = []
+        var prelude: [ScreenplayResolvedParagraph] = []
+        var groups: [(heading: String, body: [ScreenplayResolvedParagraph])] = []
         for paragraph in paragraphs {
-            if paragraph.type == .sceneHeading || groups.isEmpty {
-                groups.append((paragraph.type == .sceneHeading ? paragraph.text : nil, []))
+            // 刚插进来、还没打字的场景标题行不开新场，和侧栏一致。
+            if paragraph.type == .sceneHeading, !paragraph.text.isEmpty {
+                groups.append((paragraph.text, []))
             }
-            groups[groups.count - 1].body.append(paragraph)
+            if groups.isEmpty {
+                prelude.append(paragraph)
+            } else {
+                groups[groups.count - 1].body.append(paragraph)
+            }
         }
-        return groups.enumerated().map { offset, group in
-            ScreenplaySceneSlice(
+        var slices: [ScreenplaySceneSlice] = []
+        if prelude.contains(where: { !$0.text.isEmpty }) {
+            slices.append(ScreenplaySceneSlice(
+                number: 0, heading: FountainSceneSnapshot.untitledHeading, location: nil, paragraphs: prelude
+            ))
+        }
+        for (offset, group) in groups.enumerated() {
+            slices.append(ScreenplaySceneSlice(
                 number: offset + 1,
-                heading: group.heading ?? FountainSceneSnapshot.untitledHeading,
-                location: group.heading.flatMap { ScreenplaySmartType.location(inHeading: $0) },
+                heading: group.heading,
+                location: location(inHeading: group.heading),
                 paragraphs: group.body
+            ))
+        }
+        return slices
+    }
+
+    /// 场景标题里的地点：去掉内外景和时间。`1-1荒郊雪地 日 外`、`夜，符纸铺后灶。`、
+    /// `顾府正厅 日 内` 这类中文写法交给解析器认；作者手动指定、又不像场景标题的段落，
+    /// 整段文字就是地点。
+    static func location(inHeading heading: String) -> String? {
+        let display = FountainParser.displaySceneHeading(heading)
+        if let components = FountainParser.sceneHeadingComponents(display),
+           components.locationName != "未定地点" {
+            return components.locationName
+        }
+        if let place = ScreenplaySmartType.location(inHeading: display) { return place }
+        var place = display.trimmingCharacters(in: .whitespaces)
+        while let last = place.last, "。.".contains(last) { place.removeLast() }
+        place = place.trimmingCharacters(in: .whitespaces)
+        return place.isEmpty ? nil : place
+    }
+
+    /// 作者的元素指定里和场次有关的部分，交给 `FountainParser.scenes(in:overrides:)`，
+    /// 让侧栏、大纲和跳转按同样的场次走。
+    static func headingOverrides(
+        assignments: [ScreenplayParagraphElementAssignment],
+        styles: [ScreenplayElementStyleDefinition]
+    ) -> [FountainSceneHeadingOverride] {
+        guard !assignments.isEmpty else { return [] }
+        let types = Dictionary(styles.map { ($0.id, $0.baseType) }, uniquingKeysWith: { first, _ in first })
+        return assignments.compactMap { assignment in
+            guard let type = types[assignment.elementStyleID] else { return nil }
+            return FountainSceneHeadingOverride(
+                lineIndex: assignment.paragraphIndex,
+                textFingerprint: assignment.textFingerprint.trimmingCharacters(in: .whitespacesAndNewlines),
+                isSceneHeading: type == .sceneHeading
             )
         }
     }
@@ -343,6 +757,8 @@ struct ScreenplayReportTable: Equatable {
 
 struct ScreenplayReportInputs {
     var paragraphs: [ScreenplayResolvedParagraph]
+    /// 打印版的分页；场长和页数从这里读。没有时（如测试）按字数估算。
+    var pagination: ScreenplayPrintRenderer.Pagination?
     var nonSpeakingCharacters: [String] = []
     var tags: [ProductionTag] = []
     var tagCategories: [ProductionTagCategory] = []
@@ -353,32 +769,43 @@ enum ScreenplayReports {
         let scenes = ScreenplayScenes.split(inputs.paragraphs)
         switch kind {
         case .scenes:
-            return ScreenplayReportTable(title: kind.title, headers: ["场号", "场景标题", "地点", "人物", "估算篇幅"], rows: scenes.map { scene in
-                let lines = scene.paragraphs.reduce(0) { $0 + ScreenplayTextMetrics.estimatedLines(for: $1) + 1 }
+            let lengthHeader = inputs.pagination == nil ? "估算篇幅" : "篇幅"
+            return ScreenplayReportTable(title: kind.title, headers: ["场号", "场景标题", "地点", "人物", lengthHeader], rows: scenes.map { scene in
+                let length: String
+                if let pagination = inputs.pagination {
+                    length = pagination.sceneEighths[scene.number].map(ScreenplayPrintRenderer.Pagination.pageLength) ?? "—"
+                } else {
+                    let lines = scene.paragraphs.reduce(0) { $0 + ScreenplayTextMetrics.estimatedLines(for: $1) + 1 }
+                    length = String(format: "%.1f 页", Double(lines) / 55)
+                }
                 return [
-                    "\(scene.number)",
+                    ScreenplaySceneSlice.cell(scene.number),
                     scene.hasHeading ? scene.heading : "（未建立场景标题）",
                     scene.location ?? "—",
                     speakers(in: scene.paragraphs).joined(separator: "、"),
-                    String(format: "%.1f 页", Double(lines) / 55)
+                    length
                 ]
             })
         case .locations:
-            var groups: [String: [Int]] = [:]
-            for scene in scenes {
-                groups[scene.location ?? "（未标地点）", default: []].append(scene.number)
+            // 同一地点只算一处：`MOTEL ROOM - DAY` 和 `MOTEL ROOM - LATER` 都是 MOTEL ROOM，
+            // 英文不分大小写。显示第一次出现时的写法。
+            var groups: [String: (name: String, scenes: [Int])] = [:]
+            for scene in scenes where scene.hasHeading {
+                let name = scene.location ?? "（未标地点）"
+                let key = name.uppercased()
+                groups[key, default: (name, [])].scenes.append(scene.number)
             }
-            return ScreenplayReportTable(title: kind.title, headers: ["地点", "次数", "场次"], rows: groups
-                .sorted { $0.key < $1.key }
-                .map { [$0.key, "\($0.value.count)", $0.value.map(String.init).joined(separator: "、")] })
+            return ScreenplayReportTable(title: kind.title, headers: ["地点", "次数", "场次"], rows: groups.values
+                .sorted { $0.name < $1.name }
+                .map { [$0.name, "\($0.scenes.count)", sceneList($0.scenes)] })
         case .characters:
             let stats = characterStats(scenes: scenes)
             return ScreenplayReportTable(title: kind.title, headers: ["人物", "对白行数", "字数", "出场场次"], rows: stats
                 .sorted { $0.lines == $1.lines ? $0.name < $1.name : $0.lines > $1.lines }
-                .map { ["\($0.name)", "\($0.lines)", "\($0.words)", $0.scenes.sorted().map(String.init).joined(separator: "、")] })
+                .map { ["\($0.name)", "\($0.lines)", "\($0.words)", sceneList($0.scenes)] })
         case .cast:
             let stats = characterStats(scenes: scenes)
-            var rows = stats.map { ["\($0.name)", "说话", $0.scenes.sorted().map(String.init).joined(separator: "、")] }
+            var rows = stats.map { ["\($0.name)", "说话", sceneList($0.scenes)] }
             let speaking = Set(stats.map(\.name))
             for name in inputs.nonSpeakingCharacters where !speaking.contains(name) {
                 rows.append([name, "无对白", "—"])
@@ -388,7 +815,7 @@ enum ScreenplayReports {
             var rows: [[String]] = []
             for scene in scenes {
                 for paragraph in scene.paragraphs where paragraph.type == .note && !paragraph.text.isEmpty {
-                    rows.append(["\(scene.number)", paragraph.text])
+                    rows.append([ScreenplaySceneSlice.cell(scene.number), paragraph.text])
                 }
             }
             return ScreenplayReportTable(title: kind.title, headers: ["场号", "注释"], rows: rows)
@@ -412,9 +839,15 @@ enum ScreenplayReports {
                 ["对白行数", "\(paragraphs.filter { $0.type == .dialogue }.count)"],
                 ["动作段落数", "\(paragraphs.filter { $0.type == .action }.count)"],
                 ["对白占比", String(format: "%.0f%%", Double(dialogueChars) * 100 / Double(totalChars))],
-                ["估算页数", String(format: "%.1f", ScreenplayTextMetrics.estimatedPages(paragraphs))]
+                inputs.pagination.map { ["页数（打印版）", "\($0.pages.count)"] }
+                    ?? ["估算页数", String(format: "%.1f", ScreenplayTextMetrics.estimatedPages(paragraphs))]
             ])
         }
+    }
+
+    /// “1、2、5”；第一个场景标题之前的文字记作“标题前”。
+    private static func sceneList(_ numbers: some Sequence<Int>) -> String {
+        numbers.sorted().map { $0 == 0 ? "标题前" : "\($0)" }.joined(separator: "、")
     }
 
     /// 出现过对白的人物，按第一次说话的顺序。
