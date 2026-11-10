@@ -24,6 +24,17 @@ final class CreativePreviewClient: StoryAICompleting {
     /// scene-heading forms a real model uses). nil: the usual sample.
     static var beginningForTesting: String?
 
+    /// A flow test can make the 故事页 calls for one project fail, to check
+    /// what the author gets back when a draw does not come through. Keyed by
+    /// that project's store root, so suites running alongside (which use
+    /// their own stores) still get answers. Absent: answer as usual.
+    static var storyJourneyFailuresForTesting: [String: String] = [:]
+
+    /// A flow test can make the 故事页 calls for one project answer late and
+    /// ignore cancellation, the way a slow model can, to check that a trip the
+    /// author already cancelled does not land. Keyed like the failures above.
+    static var storyJourneyLateAnswersForTesting: [String: Duration] = [:]
+
     static var isEnabled: Bool {
         AppRuntime.usesIsolatedData
             && (!testingSessions.isEmpty || CommandLine.arguments.contains("--ui-preview-fake-ai"))
@@ -31,6 +42,11 @@ final class CreativePreviewClient: StoryAICompleting {
 
     func perform(task: StoryAITask, input: String, store: LockedBundleStore,
                  revising: LockKind?) async throws -> StoryAICompletion {
+        if task.isStoryJourney, let delay = Self.storyJourneyLateAnswersForTesting[store.root.path] {
+            // Waits in a task that does not inherit cancellation: the answer comes back late even after a cancel
+            await Task.detached { try? await Task.sleep(for: delay) }.value
+            return Self.storyJourney(input: input, task: task)
+        }
         try await Task.sleep(for: .milliseconds(1_200))
         if task == .storyDigest { return Self.digest(input: input, task: task) }
         if task == .translateScreenplay { return Self.translation(input: input, task: task) }
@@ -43,7 +59,10 @@ final class CreativePreviewClient: StoryAICompleting {
         if task == .boardIdeas || task == .boardBeats { return Self.ideas(input: input, task: task) }
         if task == .themeDesign { return Self.themeDesign(input: input, task: task) }
         if task.isBaguaRitual { return Self.baguaRitual(input: input, task: task) }
-        if task.isStoryJourney { return Self.storyJourney(input: input, task: task) }
+        if task.isStoryJourney {
+            if let failure = Self.storyJourneyFailuresForTesting[store.root.path] { throw WorkbenchError.message(failure) }
+            return Self.storyJourney(input: input, task: task)
+        }
         if task == .lineCraft { return Self.lineCraft(input: input, task: task) }
         if task == .sceneDirections || task == .sceneContinue || task == .sceneCheck {
             return Self.desk(input: input, task: task)

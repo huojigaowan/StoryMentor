@@ -77,6 +77,114 @@ nonisolated enum StoryJourneyQuestions {
         }
     }
 
+    /// 英雄之旅每一站问的真事。问的是作者自己走过的路：离开、遇见、害怕、长大、回来。
+    static func bank(forStation number: Int) -> [String] {
+        switch number {
+        case 1: return [
+            "你过得最平常的一段日子，每天雷打不动做的一件事是什么？",
+            "你小时候最拿手、别人都夸的一件事是什么？",
+            "有没有一段日子，你过得不坏，却总觉得少点什么？少的是什么？",
+            "你家或你长大的地方，有什么是别处没有的？"]
+        case 2: return [
+            "你接到过哪个消息、哪句话或哪个邀请，让你的日子从那天起不一样了？",
+            "有没有一次，一件本来和你没关系的事，偏偏落到了你头上？",
+            "你第一次知道外面还有另一种活法，是因为谁、因为什么？"]
+        case 3: return [
+            "你推掉过什么机会，后来惦记了很久？当时是怎么说的？",
+            "有没有一件事，你拖了很久才肯去做？拖着的时候你在忙什么？",
+            "你舍不得离开的东西里，最说不出口的是哪一样？"]
+        case 4: return [
+            "谁教过你一件到现在还在用的事？他是怎么教的？",
+            "有没有人在你要出门的时候，塞给你一样东西或一句话？",
+            "你遇到过哪个长辈或前辈，自己过得并不如意，却真心帮过你？"]
+        case 5: return [
+            "你第一次离开家或离开熟悉的地方，那天带了什么？",
+            "你做过哪个决定，做完就知道回不去了？那一下是什么样的？",
+            "你第一次一个人到一个陌生地方，落地后做的第一件事是什么？"]
+        case 6: return [
+            "你在陌生地方交到的第一个朋友，是怎么认识的？",
+            "你到一个新地方，闹过什么因为不懂规矩的笑话？",
+            "有没有一个人，你一开始很烦他，后来成了朋友？转过来的那一下是什么？",
+            "你在新环境里，第一次发现自己从前那一套不管用，是什么事？"]
+        case 7: return [
+            "一件大事的前一晚，你在做什么？和谁在一起？",
+            "你和朋友一起准备过什么要紧的事？准备的时候有什么好玩的？",
+            "有没有一顿饭，吃的时候大家都知道明天不一样了？"]
+        case 8: return [
+            "你最怕的一次，是怎么撑过来的？撑过来的那一下你做了什么？",
+            "你放下过一样一直抓着不放的东西吗？放下那天是什么样的？",
+            "有没有一次，你发现一直以来靠的那个本事，偏偏在最要紧的时候用不上？"]
+        case 9: return [
+            "你得到过一样真正靠自己挣来的东西吗？拿到手那一刻你做了什么？",
+            "你什么时候忽然明白了一件别人早就告诉过你的事？",
+            "有没有一次事情过去以后，大家什么都没说，只是一起坐了一会儿？"]
+        case 10: return [
+            "你从一个地方回来的路上，心里惦记的是什么？",
+            "有没有一次，你明明可以只顾自己，却回头去管了别人的事？",
+            "你以为一件事已经结束了，结果它又找上来，是哪一次？"]
+        case 11: return [
+            "你什么时候发现自己和以前不是一个人了？是哪件小事让你发现的？",
+            "有没有一次，你用和从前完全不同的办法，处理了一件从前也遇到过的事？",
+            "你当面对一个人说出过从前说不出口的话吗？"]
+        case 12: return [
+            "你从哪段经历里带回了一样到现在还在用、还能给别人的东西？",
+            "你回到一个老地方，发现它没变、你变了，是哪里？",
+            "你教过别人一件自己吃了苦才学会的事吗？是怎么教的？"]
+        default: return bank(for: .steps)
+        }
+    }
+
+    /// 英雄之旅前几关问的真事。
+    static func heroBank(for stage: StoryJourneyStage) -> [String] {
+        switch stage {
+        case .who: return [
+            "你认识的人里，谁明明有本事，却一直待在一个小地方没动？他每天做什么？",
+            "你小时候最佩服的一个身边的人是谁？他有什么别人没有的？",
+            "你自己有没有一段日子，过得安稳，却隐约觉得该去做点别的？",
+            "你见过谁做一件小事做得特别认真、特别好？是什么事？",
+            "你认识的人里，谁心肠最好，却总觉得自己不行？"]
+        case .stake: return [
+            "有什么事你一直不敢做，其实做了也不会怎样？",
+            "你一直以为自己想要的一样东西，拿到以后发现要的其实是别的，是哪一次？",
+            "你从谁那里得到过一样东西，后来又把它传给了别人？",
+            "你最想学会、到现在也没学会的一件事是什么？",
+            "你觉得自己哪一点，是出去走了一趟才长出来的？"]
+        case .world: return [
+            "你去过的哪个地方，规矩和你长大的地方正好相反？",
+            "你长大的地方，有什么是你离开以后才觉得好的？",
+            "你第一次进到一个完全陌生的圈子，最先注意到的是什么？",
+            "有没有一个地方，你一进去就想：这里的人活得和我们不一样？"]
+        case .people: return [
+            "谁教过你一件真正有用的事？他是怎么教的？",
+            "你最好的朋友有一个你没有的本事，是什么？",
+            "你遇到过一个对手，后来你有点佩服他，是因为什么？",
+            "谁总在最紧张的时候说一句让大家笑出来的话？",
+            "有没有一个人，你到现在也说不准他到底是帮过你还是害过你？",
+            "谁拦过你，后来你才明白他是在看你够不够格？"]
+        default: return bank(for: stage)
+        }
+    }
+
+    /// 这一回合摆出来的几问。英雄之旅按关、按站给题；自由生长用原来的题库。
+    static func pick(for target: StoryJourneyTarget, in record: StoryJourneyRecord, skipping: [String] = [], count: Int = 2) -> [String] {
+        let all: [String]
+        if record.form == .hero, case .step(let id) = target, let station = record.station(for: id) {
+            all = bank(forStation: station.number)
+        } else if record.form == .hero {
+            all = heroBank(for: target.stage)
+        } else {
+            all = bank(for: target.stage)
+        }
+        let kept = all.filter { !skipping.contains($0) }
+        let fresh = kept.filter { !record.askedQuestions.contains($0) }
+        let recalled = fresh + kept.filter { record.askedQuestions.contains($0) }
+        // 头一问看眼前：眼前每次都不一样。几问轮着来，先给没问过的。后面才是想起一件事。
+        let present = StoryJourneyPresent.seeds(for: target, in: record).filter { !skipping.contains($0) }
+        let lead = present.first { !record.askedQuestions.contains($0) } ?? present.first
+        if let lead { return Array(([lead] + recalled).prefix(count)) }
+        return Array(recalled.prefix(count))
+    }
+
     /// 这一回合摆出来的几问：先给没问过的，都问过了就从头轮。
     static func pick(for stage: StoryJourneyStage, asked: [String], skipping: [String] = [], count: Int = 2) -> [String] {
         let all = bank(for: stage).filter { !skipping.contains($0) }

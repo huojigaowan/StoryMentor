@@ -10,6 +10,7 @@ struct StoryJourneyTests {
     /// 每一项都带一个认得出的记号，好查它进没进请求。
     private func sample(steps: Int = 4) -> StoryJourneyRecord {
         var record = StoryJourneyRecord()
+        record.form = .open
         record.who = StoryJourneyWho(name: "梅素芬", identity: "挡车工", task: "要回让岗字据")
         record.stake = StoryJourneyStake(want: "WANT保住工位", fear: "FEAR母亲知道", block: "BLOCK弟弟管名单", price: "PRICE当众说破")
         record.world = StoryJourneyWorld(
@@ -171,6 +172,7 @@ struct StoryJourneyTests {
         let client = JourneyRecordingClient()
         let store = LockedBundleStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         var record = StoryJourneyRecord()
+        record.form = .open
         record.notes[StoryJourneyTarget.who.key] = [StoryJourneyNote(kind: .lived, answer: "WHONOTE我舅舅")]
         record = try await StoryJourneyService.draft(.who, record: record, frame: Self.frame, store: store, client: client)
         #expect(record.who?.name == "阿梅")
@@ -281,6 +283,373 @@ struct StoryJourneyTests {
         record = try await StoryJourneyService.draftEpisodes(batches[2], total: 6, record: record, frame: Self.frame, store: store, client: client)
         #expect(record.episodes.count == 4 && record.episodes[0].title == "作者看过的")
         #expect(record.state(of: .episode(1)) == .shown && !StoryJourneyStage.episodes.isScreened)
+    }
+
+    // MARK: 英雄之旅
+
+    @Test func aNewStoryWalksTheHerosJourneyAndOldOnesKeepTheirOwnWay() throws {
+        #expect(StoryJourneyRecord().form == .hero)
+        // 旧存档没有这一栏：已经走出自由各步的照旧，空的算英雄之旅
+        let old = try JSONDecoder().decode(
+            StoryJourneyRecord.self,
+            from: Data(#"{"steps":[{"id":"\#(UUID().uuidString)","title":"t","action":"a","hook":"h"}]}"#.utf8))
+        #expect(old.form == .open)
+        #expect(try JSONDecoder().decode(StoryJourneyRecord.self, from: Data("{}".utf8)).form == .hero)
+        var hero = StoryJourneyRecord()
+        hero.steps = [StoryJourneyStep(title: "t", action: "a", hook: "h")]
+        let saved = try JSONDecoder().decode(StoryJourneyRecord.self, from: JSONEncoder().encode(hero))
+        #expect(saved.form == .hero)
+    }
+
+    @Test func theJourneyHasTwelveStationsInOrderAndNoSeparateEnding() {
+        let stations = StoryJourneyStation.all
+        #expect(stations.map(\.number) == Array(1...12))
+        #expect(stations.first?.title == "平凡世界" && stations.last?.title == "带着礼物回来")
+        #expect(stations.allSatisfy { !$0.job.isEmpty && !$0.plain.isEmpty })
+        #expect(StoryJourneyStage.stages(in: .hero) == [.who, .stake, .world, .people, .steps, .episodes])
+        #expect(StoryJourneyStage.stages(in: .open).contains(.ending))
+        #expect(StoryJourneyStage.steps.title(in: .hero) == "一站一站" && StoryJourneyStage.steps.title(in: .open) == "一步一步")
+        #expect(StoryJourneyBond.core(in: .hero) == [.mentor, .ally, .shadow])
+        #expect(!StoryJourneyBond.choices(in: .hero).contains(.blocks) && !StoryJourneyBond.choices(in: .open).contains(.mentor))
+
+        var record = StoryJourneyRecord()
+        record.steps = (1...11).map { StoryJourneyStep(title: "站\($0)", action: "ACTION\($0)", hook: "HOOK\($0)") }
+        #expect(record.station(at: 7)?.title == "最大的考验" && record.station(for: UUID())?.number == 12)
+        #expect(!record.isJourneyComplete)
+        record.steps.append(StoryJourneyStep(title: "站12", action: "ACTION12", hook: "HOOK12"))
+        #expect(record.isJourneyComplete && record.station(for: UUID()) == nil)
+        record.form = .open
+        #expect(record.station(at: 0) == nil && !record.isJourneyComplete)
+    }
+
+    @Test func theRoadIsTheAuthorsToRenameSkipAndExtend() throws {
+        var record = StoryJourneyRecord()
+        record.who = StoryJourneyWho(name: "阿梅", identity: "裁缝学徒", task: "每天给人锁扣眼")
+        record.stake = StoryJourneyStake(want: "一台缝纫机", fear: "不敢替自己开口", block: "大铺子", price: "教巷子里的人做衣裳")
+        #expect(record.path == nil && record.stations == StoryJourneyStation.all)
+        record.steps = (1...2).map { StoryJourneyStep(title: "站\($0)", action: "ACTION\($0)", hook: "HOOK\($0)") }
+        // 走过的站不能跳，只能改叫法
+        record.skipStation(at: 0)
+        #expect(record.path == nil)
+        record.editStation(at: 0, title: "巷口")
+        #expect(record.station(at: 0)?.title == "巷口" && record.station(at: 0)?.edited == true && record.stations.count == 12)
+        // 空名字不算改
+        record.editStation(at: 1, title: "   ")
+        #expect(record.station(at: 1)?.title == "冒险的召唤")
+        // 没走到的可以跳、可以加
+        record.skipStation(at: 2)
+        record.insertStation(at: 2)
+        record.editStation(at: 2, title: "借剪刀", job: "")
+        #expect(record.stations.count == 12 && record.station(at: 2)?.isOwn == true && record.skippedStations.map(\.title) == ["拒绝召唤"])
+        let payload = StoryJourneyService.stepPayload(id: UUID(), record: record, frame: Self.frame)
+        let station = try #require(payload["station"] as? [String: Any])
+        // 发给模型的是作者这条路上的这一站：排第几、叫什么、是不是最后一站
+        #expect(station["number"] as? Int == 3 && station["title"] as? String == "借剪刀" && station["isLast"] as? Bool == false)
+        #expect((station["job"] as? String)?.contains("照站名") == true)
+        #expect((payload["upcoming"] as? [String])?.first == "遇见导师" && (payload["upcoming"] as? [String])?.count == 9)
+        // 自己加的站也有看眼前的一问和想起一件事的题
+        let asked = StoryJourneyQuestions.pick(for: .step(UUID()), in: record)
+        #expect(asked.count == 2 && StoryJourneyPresent.seeds(forStation: 0).contains(asked[0]))
+        // 只剩最后一站时不能再跳
+        var short = StoryJourneyRecord()
+        for _ in 0..<11 { short.skipStation(at: 0) }
+        #expect(short.stations.count == 1 && short.isLastStation(0))
+        short.skipStation(at: 0)
+        #expect(short.stations.count == 1)
+        short.restoreStations()
+        #expect(short.stations.map(\.number) == Array(1...12))
+        // 存下再读，这条路还在；旧存档没有这几栏也读得出
+        let saved = try JSONDecoder().decode(StoryJourneyRecord.self, from: JSONEncoder().encode(record))
+        #expect(saved.stations == record.stations)
+        let old = try JSONDecoder().decode(StoryJourneyRecord.self, from: Data(#"{"form":"hero"}"#.utf8))
+        #expect(old.path == nil && old.owns.isEmpty && old.avoiding.isEmpty && old.turns == 0 && old.trace.isEmpty)
+    }
+
+    @Test func lookingAtThePresentRotatesAndBeingGuessedIsOnlyInformation() {
+        var record = StoryJourneyRecord()
+        for number in 0...12 {
+            let seeds = StoryJourneyPresent.seeds(forStation: number)
+            #expect(seeds.count >= 3 && Set(seeds).count == seeds.count)
+        }
+        for stage in [StoryJourneyStage.who, .stake, .world, .people] {
+            #expect(StoryJourneyPresent.seeds(for: stage).count >= 3)
+        }
+        // 同一站第二回来，头一问换了：先给没问过的
+        let first = StoryJourneyQuestions.pick(for: .step(UUID()), in: record)
+        record.askedQuestions = first
+        let second = StoryJourneyQuestions.pick(for: .step(UUID()), in: record)
+        #expect(second[0] != first[0] && StoryJourneyPresent.seeds(forStation: 1).contains(second[0]))
+
+        // 观众猜到的走向留着给作者看；不说要避开，就不进给模型的输入
+        var played = sample()
+        let target = StoryJourneyTarget.step(played.steps[0].id)
+        played.record(StoryJourneyScreening(guesses: [StoryJourneyGuess(text: "甲", verdict: .hit)],
+                                            tested: played.fingerprint(for: target)), for: target)
+        #expect(played.avoided(for: target) == ["甲"] && played.avoidedIfAsked(for: target).isEmpty)
+        #expect(StoryJourneyService.basePayload(target, record: played, frame: Self.frame)["guessed"] == nil)
+        played.avoiding[target.key] = true
+        #expect(StoryJourneyService.basePayload(target, record: played, frame: Self.frame)["guessed"] as? [String] == ["甲"])
+        // 作者亲手写的、正文里长出来的，各是一类话，都带给模型
+        played.notes[target.key] = [StoryJourneyNote(kind: .own, answer: "他把稿子叠起来"),
+                                    StoryJourneyNote(kind: .grown, answer: "正文里他没叠，撕了")]
+        let notes = StoryJourneyService.basePayload(target, record: played, frame: Self.frame)["notes"] as? [[String: Any]]
+        #expect(notes?.compactMap { $0["kind"] as? String } == ["作者写的", "正文里长出来的"])
+        #expect(played.ownLine(for: target) == "他把稿子叠起来" && played.grown(for: target) == ["正文里他没叠，撕了"])
+        #expect(StoryAITask.journeyStep.instruction.contains("作者写的") && StoryAITask.journeyStep.instruction.contains("正文里长出来的"))
+    }
+
+    @Test func aStationIsDrawnFromItsJobAndTheHeroIsNotMadeToSuffer() throws {
+        var record = StoryJourneyRecord()
+        record.who = StoryJourneyWho(name: "阿梅", identity: "裁缝学徒", task: "每天给人锁扣眼")
+        record.stake = StoryJourneyStake(want: "一台自己的缝纫机", fear: "不敢替自己开口", block: "城里的大铺子", price: "教巷子里的人做衣裳")
+        record.steps = (1...4).map { StoryJourneyStep(title: "站\($0)", action: "ACTION\($0)", hook: "HOOK\($0)", drift: .closer) }
+        let payload = StoryJourneyService.stepPayload(id: UUID(), record: record, frame: Self.frame)
+        let station = try #require(payload["station"] as? [String: Any])
+        #expect(station["number"] as? Int == 5 && station["title"] as? String == "跨过门槛")
+        #expect((station["job"] as? String)?.contains("收不回的决定") == true)
+        #expect(payload["upcoming"] as? [String] == StoryJourneyStation.all.dropFirst(5).map(\.title))
+        #expect(payload["form"] as? String == "英雄之旅")
+        // 连着四步都顺，也不另加「让他丢点什么」：起落由站本身定
+        #expect(payload["mustLose"] as? Bool == false && !record.runsTooSmooth)
+        // 自由生长的戏没有站
+        record.form = .open
+        let open = StoryJourneyService.stepPayload(id: UUID(), record: record, frame: Self.frame)
+        #expect(open["station"] == nil && open["mustLose"] as? Bool == true && open["form"] as? String == "自由生长")
+        #expect(StoryAITask.journeyStep.instruction.contains("station") && StoryAITask.journeyStake.instruction.contains("英雄之旅"))
+    }
+
+    @Test func eachStationFirstAsksTheAuthorToLookAtWhatIsInFrontOfHim() {
+        var record = StoryJourneyRecord()
+        record.steps = (1...3).map { StoryJourneyStep(title: "站\($0)", action: "a", hook: "h") }
+        // 下一站是「遇见导师」：头一问看眼前，第二问才是想起一件事
+        let asked = StoryJourneyQuestions.pick(for: .step(UUID()), in: record)
+        #expect(asked.count == 2 && asked[0] == StoryJourneyPresent.seed(forStation: 4))
+        #expect(StoryJourneyQuestions.bank(forStation: 4).contains(asked[1]))
+        // 换一问：不再给刚问过的
+        record.askedQuestions = asked
+        let next = StoryJourneyQuestions.pick(for: .step(UUID()), in: record, skipping: asked)
+        #expect(!next.isEmpty && Set(next).isDisjoint(with: asked))
+        for number in 1...12 {
+            #expect(StoryJourneyQuestions.bank(forStation: number).count >= 3)
+            #expect(StoryJourneyPresent.seed(forStation: number) != nil)
+        }
+        #expect(StoryJourneyQuestions.pick(for: .who, in: record).first == StoryJourneyPresent.seed(for: .who))
+        // 自由生长的旧戏照旧用原来的题库
+        record.form = .open
+        #expect(StoryJourneyQuestions.pick(for: .who, in: record).allSatisfy { StoryJourneyQuestions.bank(for: .who).contains($0) })
+    }
+
+    // MARK: 再看一眼
+
+    @Test func lookingAgainTakesTheMoveLeftUnusedLongest() {
+        #expect(StoryJourneyMove.next(after: []) == .notice)
+        #expect(StoryJourneyMove.next(after: ["notice"]) == .seat)
+        // 六种都用过一轮，回到最久没用的那一种
+        let all = StoryJourneyMove.allCases.map(\.rawValue)
+        #expect(StoryJourneyMove.next(after: all) == .notice)
+        #expect(StoryJourneyMove.next(after: all + ["notice"]) == .seat)
+        // 换一种看法：不给眼前这一种
+        #expect(StoryJourneyMove.next(after: [], skipping: .notice) == .seat)
+        for move in StoryJourneyMove.allCases {
+            #expect(!move.aboutYours.isEmpty && !move.aboutDraft(station: nil).isEmpty && !move.title.isEmpty)
+        }
+        #expect(StoryJourneyMove.name.aboutDraft(station: "跨过门槛").contains("跨过门槛"))
+    }
+
+    @Test func sayingTheSameThingAgainIsNotNoticingSomethingNew() {
+        let original = "我舅舅借钱办了三十桌寿酒，席上债主来了，他站起来请债主坐了主桌。"
+        #expect(StoryJourneyNoticing.echoes("舅舅请债主坐了主桌", of: original))
+        #expect(!StoryJourneyNoticing.echoes("债主坐下以后一口菜没动，一直在看我舅妈", of: original))
+        // 太短的不判
+        #expect(!StoryJourneyNoticing.echoes("嗯", of: original))
+    }
+
+    @Test func whatTheAuthorNoticedGoesToTheModelAsItsOwnKindAndStaysOnTheLine() throws {
+        var record = StoryJourneyRecord()
+        let id = UUID()
+        let target = StoryJourneyTarget.step(id)
+        record.notes[target.key] = [
+            StoryJourneyNote(kind: .lived, question: "看眼前", answer: "门口有一级磨圆了的台阶"),
+            StoryJourneyNote(kind: .noticed, question: StoryJourneyMove.seat.aboutYours, answer: "NOTICED从送奶的人那边看，这是他每天最后一户")
+        ]
+        let text = try json(StoryJourneyService.stepPayload(id: id, record: record, frame: Self.frame))
+        #expect(text.contains("NOTICED从送奶的人那边看") && text.contains("新看见的"))
+        #expect(record.noticed(for: target)?.hasPrefix("NOTICED") == true && record.noticed(for: .who) == nil)
+        #expect(StoryAITask.journeyStep.instruction.contains("新看见的"))
+        // 旧存档没有这两栏
+        let old = try JSONDecoder().decode(StoryJourneyRecord.self, from: Data("{}".utf8))
+        #expect(old.usedMoves.isEmpty && old.quietTurns == 0)
+    }
+
+    // MARK: 先猜后翻、回头看
+
+    @Test func onlyNewCardsComeFaceDownAndTheAuthorsGuessIsKeptBesideThem() throws {
+        // 旧存档里的牌没有这两栏：读出来就是翻开的
+        let old = try JSONDecoder().decode(StoryJourneyScreening.self, from: Data(#"{"guesses":[],"tested":"abc","at":0}"#.utf8))
+        #expect(old.faceDown == nil && old.foreseen == nil && old.drift == nil)
+        let screening = StoryJourneyScreening(tested: "x", faceDown: true, foreseen: "他会护着姐姐", drift: .farther)
+        let saved = try JSONDecoder().decode(StoryJourneyScreening.self, from: JSONEncoder().encode(screening))
+        #expect(saved.faceDown == true && saved.foreseen == "他会护着姐姐" && saved.drift == .farther)
+        // 旧存档没有这两样记数
+        let record = try JSONDecoder().decode(StoryJourneyRecord.self, from: Data("{}".utf8))
+        #expect(record.foresaw == 0 && record.lookBacks.isEmpty && record.trace.foresaw == 0 && record.trace.lookedBack == 0)
+        var counted = sample()
+        counted.foresaw = 2
+        counted.lookBacks = ["step:x": 3]
+        let reread = try JSONDecoder().decode(StoryJourneyRecord.self, from: JSONEncoder().encode(counted))
+        #expect(reread.foresaw == 2 && reread.lookBacks == ["step:x": 3])
+    }
+
+    @Test func beforeTheCardsTurnTheAuthorGuessesFromTheAudiencesSeat() {
+        var record = sample()
+        #expect(StoryJourneyForesight.prompt(for: .step(UUID()), in: record).contains("这一步"))
+        #expect(StoryJourneyForesight.prompt(for: .person(record.people[0].id), in: record).contains("人1"))
+        record.form = .hero
+        #expect(StoryJourneyForesight.prompt(for: .step(UUID()), in: record).contains("这一站"))
+        for target in [StoryJourneyTarget.stake, .world, .ending, .step(UUID())] {
+            #expect(StoryJourneyForesight.prompt(for: target, in: record).hasPrefix("翻牌之前，坐到观众席上猜一句"))
+        }
+    }
+
+    @Test func lookingBackComesEveryFewStepsAndPicksTheEarliestNotYetShown() {
+        var record = sample(steps: 2)
+        for step in record.steps { record.accept(.step(step.id)) }
+        // 才走两步：还不到回头看
+        #expect(StoryJourneyLookBack.pick(in: record) == nil)
+        // 第三步出了戏还没落定也算走过；回头看的是后面已经又走了两步、先这样了的那一处
+        record.steps.append(StoryJourneyStep(title: "步3", action: "ACTION3", hook: "HOOK3"))
+        #expect(StoryJourneyLookBack.pick(in: record) == 0)
+        // 第一步改过、没再落定：不拿它回头看
+        record.steps[0].action = "改过"
+        #expect(StoryJourneyLookBack.pick(in: record) == nil)
+        record.accept(.step(record.steps[0].id))
+        // 摆出来过一回：再走三步才问
+        record.lookBacks[StoryJourneyTarget.step(record.steps[0].id).key] = 3
+        #expect(StoryJourneyLookBack.pick(in: record) == nil)
+        record.steps += (4...5).map { StoryJourneyStep(title: "步\($0)", action: "ACTION\($0)", hook: "HOOK\($0)") }
+        for step in record.steps { record.accept(.step(step.id)) }
+        #expect(StoryJourneyLookBack.pick(in: record) == nil)
+        record.steps.append(StoryJourneyStep(title: "步6", action: "ACTION6", hook: "HOOK6"))
+        // 先给没摆出来过的、最靠前的那一步；问法轮着换
+        #expect(StoryJourneyLookBack.pick(in: record) == 1)
+        #expect(StoryJourneyLookBack.prompt(in: record) == StoryJourneyLookBack.prompts[1])
+        #expect(Set(StoryJourneyLookBack.prompts).count == StoryJourneyLookBack.prompts.count)
+        // 回头看写下的仍是「新看见的」，带给模型
+        let target = StoryJourneyTarget.step(record.steps[0].id)
+        record.notes[target.key] = [StoryJourneyNote(kind: .noticed, question: StoryJourneyLookBack.prompts[0],
+                                                     answer: "LOOKBACK那天的饭盒是给全厂看的", lookBack: true)]
+        let notes = StoryJourneyService.basePayload(.step(UUID()), record: record, frame: Self.frame)["earlierNotes"] as? [[String: Any]]
+        #expect(notes?.contains { ($0["answer"] as? String)?.hasPrefix("LOOKBACK") == true && $0["kind"] as? String == "新看见的" } == true)
+        #expect(record.trace.lookedBack == 1 && record.trace.looked == 1)
+        // 重出中间已有的一步：前面各步上回头看写下的不给，它知道后面的事
+        func heard(_ id: UUID, _ key: String) -> Bool {
+            let entries = StoryJourneyService.stepPayload(id: id, record: record, frame: Self.frame)[key] as? [[String: Any]]
+            return entries?.contains { ($0["answer"] as? String)?.hasPrefix("LOOKBACK") == true } == true
+        }
+        #expect(!heard(record.steps[1].id, "earlierNotes"))
+        // 回到那一处、照新看见的再出：它就是那一处这一回合的话，照给
+        #expect(heard(record.steps[0].id, "notes"))
+    }
+
+    @Test func nearerOrFartherStaysFaceDownWithTheCardsButTheProgramStillCountsIt() {
+        var record = sample(steps: 3)
+        record.steps[0].drift = .closer
+        record.steps[1].drift = .closer
+        let third = StoryJourneyTarget.step(record.steps[2].id)
+        // 作者看的形状：扣着的那一张不算。扣着的是「远了」，算进去这条线就会是 [1, 0, 1]
+        record.record(StoryJourneyScreening(tested: record.fingerprint(for: third), faceDown: true, drift: .farther), for: third)
+        #expect(record.distances == [1, 0, 0] && record.drift(of: record.steps[2]) == .farther)
+        #expect(!record.runsTooSmooth)
+        // 程序盯「一路太顺」照样算扣着的那张：前两步近了，扣着的也是近了，下一步该让他丢点什么
+        record.record(StoryJourneyScreening(tested: record.fingerprint(for: third), faceDown: true, drift: .closer), for: third)
+        #expect(record.runsTooSmooth && record.distances == [1, 0, 0])
+        // 第三步改过、那一轮牌作废了：不再算
+        record.steps[2].action = "改过"
+        #expect(!record.runsTooSmooth && record.drift(of: record.steps[2]) == nil)
+    }
+
+    @Test func aDraftComingBackOnlyReplacesWhatWasDrawn() {
+        let before = sample(steps: 2)
+        var live = before
+        // 等出戏的这几分钟里，作者在别处记下、改了
+        live.notes[StoryJourneyTarget.who.key] = [StoryJourneyNote(kind: .grown, question: "第 1 集的正文里", answer: "GROWN正文里长出来的")]
+        live.steps[0].distance = 0
+        // 重出的这一步，形状上作者点的那一格（等的时候点的也算）照样留着；模型出回来的那一步不带它
+        live.steps[1].distance = 4
+        live.avoiding["step:x"] = true
+        var drafted = before
+        drafted.steps[1] = StoryJourneyStep(id: before.steps[1].id, title: "新", action: "NEW新出的", hook: "新钩子")
+        live.take(.step(before.steps[1].id), from: drafted)
+        #expect(live.steps[1].action == "NEW新出的" && live.steps[0].distance == 0 && live.avoiding["step:x"] == true)
+        #expect(live.steps[1].distance == 4)
+        #expect(live.holds(.step(before.steps[1].id)) && !live.holds(.step(UUID())) && !live.holds(.person(UUID())) && live.holds(.ending))
+        #expect(live.notes(for: .who).first?.answer == "GROWN正文里长出来的")
+        // 新的一步接在后面
+        var longer = before
+        let added = StoryJourneyStep(title: "三", action: "ACTION3", hook: "HOOK3")
+        longer.steps.append(added)
+        live.take(.step(added.id), from: longer)
+        #expect(live.steps.map(\.id) == before.steps.map(\.id) + [added.id])
+        // 新立的人接在后面，重出的人换在原处
+        var cast = before
+        cast.people[1].want = "NEWWANT"
+        let newcomer = StoryJourneyPerson(name: "新人", identity: "报信的", bond: .blocks, want: "PWANT4")
+        cast.people.append(newcomer)
+        live.take(.person(before.people[1].id), from: cast)
+        live.take(.person(newcomer.id), from: cast)
+        #expect(live.people.map(\.want) == ["PWANT1", "NEWWANT", "PWANT3", "PWANT4"])
+        // 收场只取模型写的那几栏：拿到没有、交出了什么照作者的
+        live.ending = StoryJourneyEnding(got: .gotBut, paid: "工位")
+        var ended = before
+        ended.ending = StoryJourneyEnding(got: .got, paid: "旧的", title: "收场", action: "ENDING最后一步")
+        live.take(.ending, from: ended)
+        #expect(live.ending?.got == .gotBut && live.ending?.paid == "工位" && live.ending?.action == "ENDING最后一步")
+        // 分集只换这一批
+        live.episodes = [StoryJourneyEpisode(episode: 1, title: "一", situation: "", conflict: "旧1", close: ""),
+                         StoryJourneyEpisode(episode: 2, title: "二", situation: "", conflict: "旧2", close: "")]
+        var batch = live
+        batch.episodes = [StoryJourneyEpisode(episode: 1, title: "一", situation: "", conflict: "别批的", close: ""),
+                          StoryJourneyEpisode(episode: 2, title: "二", situation: "", conflict: "新2", close: "")]
+        live.take(episodes: 2...2, from: batch)
+        #expect(live.episodes.map(\.conflict) == ["旧1", "新2"])
+    }
+
+    @Test func redrawingAnEarlierPersonDoesNotSeeTheOnesWhoComeLater() {
+        let record = sample()
+        func wants(_ target: StoryJourneyTarget) -> [String] {
+            let people = StoryJourneyService.basePayload(target, record: record, frame: Self.frame)["people"] as? [[String: Any]]
+            return people?.compactMap { $0["want"] as? String } ?? []
+        }
+        // 和盲猜那边一样：排在他后面的还没亮相
+        #expect(wants(.person(record.people[1].id)) == ["PWANT1"])
+        #expect(wants(.person(record.people[0].id)).isEmpty)
+        // 立新的人、走一步：前面的人都在
+        #expect(wants(.person(UUID())) == ["PWANT1", "PWANT2", "PWANT3"])
+        #expect(wants(.step(UUID())) == ["PWANT1", "PWANT2", "PWANT3"])
+    }
+
+    @Test func anEpisodeBatchHearsNothingSaidAboutLaterStepsNorLookingBack() throws {
+        var record = sample(steps: 3)
+        record.ending = StoryJourneyEnding(got: .got, title: "收场", action: "ACTION收场")
+        let steps = record.steps.map { StoryJourneyTarget.step($0.id) }
+        record.notes[StoryJourneyTarget.who.key] = [StoryJourneyNote(kind: .lived, answer: "WHO舅舅办了三十桌酒")]
+        record.notes[steps[0].key] = [
+            StoryJourneyNote(kind: .lived, answer: "STEP1饭盒敞着盖"),
+            StoryJourneyNote(kind: .noticed, question: StoryJourneyLookBack.prompts[0], answer: "LOOKBACK后来她把饭盒还了", lookBack: true)
+        ]
+        record.notes[steps[2].key] = [StoryJourneyNote(kind: .own, answer: "STEP3名单贴在食堂")]
+        record.notes[StoryJourneyTarget.ending.key] = [StoryJourneyNote(kind: .own, answer: "ENDING她把工位让了")]
+        func heard(_ batch: StoryJourneyAllocation.Batch) throws -> String {
+            let payload = StoryJourneyService.episodePayload(batch, total: 4, record: record, frame: Self.frame)
+            return String(decoding: try JSONSerialization.data(withJSONObject: payload["earlierNotes"] ?? [Any]()), as: UTF8.self)
+        }
+        // 演第一步的那一集：前面各关和第一步说的听得到；第三步、收场说的，和回头看写下的，都听不到
+        let first = try heard(StoryJourneyAllocation.Batch(episodes: 1...1, steps: 1...1))
+        #expect(first.contains("WHO") && first.contains("STEP1"))
+        #expect(!first.contains("STEP3") && !first.contains("ENDING") && !first.contains("LOOKBACK"))
+        // 演到收场的那一集：前面各步、收场说的都听得到；回头看写下的仍不给
+        let last = try heard(StoryJourneyAllocation.Batch(episodes: 4...4, steps: 4...4))
+        #expect(last.contains("STEP3") && last.contains("ENDING") && !last.contains("LOOKBACK"))
     }
 
     // MARK: 本地检查
@@ -492,6 +861,9 @@ struct StoryJourneyTests {
         record.record(StoryJourneyScreening(guesses: [StoryJourneyGuess(text: "GUESSED猜过的", verdict: .hit)],
                                             tested: record.fingerprint(for: target)), for: target)
         for index in 0...1 { record.steps[index].drift = .closer }
+        // 猜过的走向只在作者说了要避开时才带上
+        #expect(!(try json(StoryJourneyService.stepPayload(id: id, record: record, frame: Self.frame))).contains("GUESSED猜过的"))
+        record.avoiding[target.key] = true
 
         let payload = StoryJourneyService.stepPayload(id: id, record: record, frame: Self.frame)
         let text = try json(payload)

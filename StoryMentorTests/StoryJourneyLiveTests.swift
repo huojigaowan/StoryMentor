@@ -18,6 +18,7 @@ struct StoryJourneyLiveTests {
 
     static func fixture() -> StoryJourneyRecord {
         var record = StoryJourneyRecord()
+        record.form = .open
         record.who = StoryJourneyWho(
             name: "梅素芬", identity: "县纺织厂细纱车间挡车工，三十四岁，顶替父亲进的厂",
             task: "在改制留岗名单定下来之前，把当年签给弟弟的那张让岗字据要回来")
@@ -375,6 +376,108 @@ struct StoryJourneyLiveTests {
         }
         print(lines.joined(separator: "\n"))
         print("STORY_JOURNEY_RIVAL_END")
+    }
+
+    /// 英雄之旅从头走到第十二站，每处带一句真事，原样打印。另开：`STORYMENTOR_LIVE_JOURNEY_HERO=1`。
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STORYMENTOR_LIVE_JOURNEY_HERO"] == "1"), .timeLimit(.minutes(20)))
+    func theHerosJourneyOnALiveModel() async throws {
+        let key = try #require(KeychainService.debugFallbackAPIKey())
+        let configuration = AIConfiguration(apiKey: key, baseURL: try #require(URL(string: "https://api.deepseek.com")),
+                                            model: "deepseek-flash", thinkingEnabled: false, provider: .deepSeek)
+        let client = DeepSeekClient(configuration: configuration)
+        let store = LockedBundleStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let frame = "类型与基调：成长，温暖，带一点奇遇和幽默\n时代与世界：当代，南方小县城与省城"
+        var record = StoryJourneyRecord()
+        var lines = ["STORY_JOURNEY_HERO"]
+        func turn(_ label: String, _ target: StoryJourneyTarget, bond: StoryJourneyBond? = nil, truth: String) async {
+            record.notes[target.key] = [StoryJourneyNote(kind: .lived, answer: truth)]
+            do {
+                record = try await StoryJourneyService.draftChecked(target, bond: bond, record: record, frame: frame, store: store, client: client)
+                record.accept(target)
+                lines.append("## \(label)　真事：\(truth)")
+                lines.append(StoryJourneyService.writtenText(target, in: record))
+                if case .stake = target, let stake = record.stake { lines.append("（以为要的/心里缺的/挡着他的/带回的礼物 依次如上；礼物：\(stake.price)）") }
+            } catch { lines.append("## \(label)　出错：\(error)") }
+        }
+        await turn("英雄是谁", .who, truth: "我外婆在巷口开了三十年裁缝铺，手艺好得很，可一辈子没给自己做过一件新衣裳。")
+        await turn("他缺什么", .stake, truth: "我从小不敢开口跟人要东西，连去小卖部问价都要在门口站半天。")
+        await turn("两个世界", .world, truth: "我们县城的铺子都是熟人，赊账记在墙上；我第一次去省城的商场，发现买东西是不讲话的。")
+        await turn("导师", .person(UUID()), bond: .mentor, truth: "教我骑车的是隔壁修车的老头，他自己腿不好，从来不扶我，只在后面喊：看远处。")
+        await turn("伙伴", .person(UUID()), bond: .ally, truth: "我大学室友话特别多，什么都敢问，带着我蹭过三个学院的讲座。")
+        await turn("对手", .person(UUID()), bond: .shadow, truth: "我实习时的组长业务极好，可他从不教人，说教会了徒弟饿死师傅。")
+        let truths = [
+            "我小时候每天放学先去外婆铺子里，帮她把线轴按颜色排好，排完才能写作业。",
+            "高三那年班主任忽然把一张省里比赛的报名表放在我桌上，说全校就你能去。",
+            "我把那张表在书包里放了一个星期，每天都说明天交。",
+            "修车的老头在我出门那天，把他那只用了二十年的打气筒塞给我，说路上总有瘪的时候。",
+            "我第一次一个人坐夜班大巴去省城，上车才发现没带水，一路没敢问司机能不能停。",
+            "我在省城闹的第一个笑话，是在食堂排了半天队，才知道要先去另一个窗口买票。",
+            "比赛前一晚我们几个人挤在招待所的一张床上吃一袋橘子，谁也没提明天。",
+            "轮到我上台时，我发现准备了一个月的稿子一句也想不起来，最后是把稿子放下，讲了外婆的铺子。",
+            "下台以后没人说话，室友递给我半个橘子，是昨晚剩的。",
+            "回去的大巴上我接到电话，说外婆的铺子那条巷子要拆。",
+            "我回去以后第一次替外婆去跟街道的人谈，开口第一句话声音是抖的，但我说完了。",
+            "现在我每年回去，都在巷口教几个孩子踩缝纫机，用的还是外婆那台。"
+        ]
+        for (index, truth) in truths.enumerated() {
+            let station = StoryJourneyStation.all[index]
+            await turn("第 \(station.number) 站 · \(station.title)", .step(UUID()), truth: truth)
+        }
+        print(lines.joined(separator: "\n"))
+        print("STORY_JOURNEY_HERO_END")
+    }
+
+    /// 同一句起头，一版不带、一版带上作者「再看一眼」新看见的，并排打印：新看见的有没有改了这一站的戏。
+    /// 另开：`STORYMENTOR_LIVE_JOURNEY_NOTICE=1`。
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STORYMENTOR_LIVE_JOURNEY_NOTICE"] == "1"), .timeLimit(.minutes(10)))
+    func noticingOnALiveModel() async throws {
+        let key = try #require(KeychainService.debugFallbackAPIKey())
+        let configuration = AIConfiguration(apiKey: key, baseURL: try #require(URL(string: "https://api.deepseek.com")),
+                                            model: "deepseek-flash", thinkingEnabled: false, provider: .deepSeek)
+        let client = DeepSeekClient(configuration: configuration)
+        let store = LockedBundleStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let frame = "类型与基调：成长，温暖，带一点奇遇和幽默\n时代与世界：当代，南方小县城与省城"
+        var base = StoryJourneyRecord()
+        base.who = StoryJourneyWho(name: "周玉兰", identity: "五十八岁，县城巷口开了三十一年裁缝铺", task: "每天改裤脚、补拉链，铺子后墙挂着三十几件没人来取的衣服")
+        base.stake = StoryJourneyStake(want: "把一件改好的婚纱亲手送到省城", fear: "跟生人张不开嘴，宁可多绕两条街也不先出声",
+                                       block: "省城婚纱店那个一句一句挑毛病的管事", price: "回来教巷口不敢进店问价的姑娘开口，也给自己做一件新衣裳")
+        base.people = [StoryJourneyPerson(name: "陈修远", identity: "巷尾修车的老头", bond: .mentor, want: "教巷子里的孩子补胎", pull: "从不替人弄，退三步喊：看远处")]
+        base.steps = [
+            StoryJourneyStep(title: "线轴按色排", action: "周玉兰收铺前把线轴按颜色排成一道弯，后墙那三十几件没人取的衣服她一件件掸过灰。", hook: "她给别人做了一辈子，哪一件是她自己的？"),
+            StoryJourneyStep(title: "退回来的婚纱", action: "省城婚纱店托人捎来一件退回的定制婚纱，腰身要改小两寸，初八前得亲手送到。", hook: "她去不去？"),
+            StoryJourneyStep(title: "包袱打了又解", action: "她把婚纱包好又解开，说托人捎去也一样，把车票钱压回了针线盒底。", hook: "谁能让她动身？")
+        ]
+        var lines = ["STORY_JOURNEY_NOTICE"]
+        let cases: [(seed: String, move: StoryJourneyMove, noticed: String)] = [
+            ("我现在用的这把剪刀是我师傅给的，刃口磨得一边高一边低。", .seat,
+             "从我师傅那边看，她给的不是剪刀，是嫌我下手太慢——那一边是她故意磨低的，逼我只能一刀到底。"),
+            ("离我最近的是阳台那道推拉门，门里是暖的，门外晾着没干的衣服。", .name,
+             "这不叫出门，这叫把自己晾出去：湿的时候最难看，也只有晾出去才干得了。"),
+            ("我上次去省城，最先注意到的是地铁里没有一个人抬头。", .unknown,
+             "我到现在也不知道，那些不抬头的人里有没有一个其实也在等别人先开口。")
+        ]
+        for (offset, item) in cases.enumerated() {
+            let id = UUID()
+            let target = StoryJourneyTarget.step(id)
+            let station = try #require(base.station(for: id))
+            var plain = base
+            plain.notes[target.key] = [StoryJourneyNote(kind: .lived, question: "看眼前", answer: item.seed)]
+            var looked = plain
+            looked.notes[target.key]?.append(StoryJourneyNote(kind: .noticed, question: item.move.aboutYours, answer: item.noticed))
+            lines.append("## 第 \(station.number) 站 · \(station.title)")
+            lines.append("起头：\(item.seed)")
+            lines.append("再看一眼（\(item.move.title)）：\(item.noticed)")
+            for (label, record) in [("只有起头", plain), ("带上新看见的", looked)] {
+                do {
+                    let drafted = try await StoryJourneyService.draftChecked(target, record: record, frame: frame, store: store, client: client)
+                    let step = try #require(drafted.steps.last)
+                    lines.append("【\(label)】《\(step.title)》\(step.action)\n  钩子：\(step.hook)\(step.from.map { "\n  来自你：\($0)" } ?? "")")
+                    if offset == cases.count - 1 || label == "带上新看见的" { base = drafted; base.notes[target.key] = looked.notes[target.key] }
+                } catch { lines.append("【\(label)】出错：\(error)") }
+            }
+        }
+        print(lines.joined(separator: "\n"))
+        print("STORY_JOURNEY_NOTICE_END")
     }
 
     @Test(.enabled(if: liveEnabled), .timeLimit(.minutes(60)))

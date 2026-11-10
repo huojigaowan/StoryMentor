@@ -79,6 +79,44 @@ nonisolated struct CreativeWritingContextPacket: Sendable {
 }
 
 /// 八卦周天推演全流程结果的上下文载荷
+/// 故事页的设计，写正文时随请求带去。只带作者落定的；本集梗概是这一集的轴。
+nonisolated struct StoryJourneyContextPayload: Codable, Sendable {
+    struct Person: Codable, Sendable {
+        let name: String
+        let identity: String
+        let toLead: String
+        let want: String
+        let manner: String
+    }
+    struct Step: Codable, Sendable {
+        let number: Int
+        let title: String
+        let action: String
+        let hook: String
+    }
+    struct Episode: Codable, Sendable {
+        let episode: Int
+        let title: String
+        let situation: String
+        let conflict: String
+        let close: String
+    }
+
+    let lead: String?
+    let want: String?
+    let fear: String?
+    let block: String?
+    let price: String?
+    let people: [Person]
+    let steps: [Step]
+    let ending: String?
+    let currentEpisodeOutline: Episode?
+    let previousEpisodeOutline: Episode?
+    /// 「留扣」或「收场」
+    let endingMode: String?
+    let previousEpisodeEndingText: String?
+}
+
 nonisolated struct BaguaRitualContextPayload: Codable, Sendable {
     struct HexagramInfo: Codable, Sendable {
         let name: String
@@ -374,6 +412,8 @@ nonisolated enum CreativeWritingContextBuilder {
             storyMaterials: materials.entries, materialsCoverage: materials.coverage,
             episodePlan: plan?.entry,
             baguaRitual: baguaPayload,
+            storyJourney: buildJourneyPayload(intent.storyJourney, currentEpisode: currentEpisode, episodeTotal: episodeTotal,
+                                              previousEpisodeEndingText: previousEpisodeEndingText),
             conversation: retainedConversation,
             omittedConversationMessages: conversation.count - retainedConversation.count,
             sourceManifest: sources.map { Manifest(source: $0) },
@@ -395,6 +435,38 @@ nonisolated enum CreativeWritingContextBuilder {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return String(trimmed.suffix(min(limit, trimmed.count)))
+    }
+
+    /// 故事页的设计：只带作者点过落定的。还什么都没落定就不带。
+    static func buildJourneyPayload(_ record: StoryJourneyRecord?, currentEpisode: Int?, episodeTotal: Int?,
+                                    previousEpisodeEndingText: String?) -> StoryJourneyContextPayload? {
+        guard let record else { return nil }
+        func settled(_ target: StoryJourneyTarget) -> Bool { record.state(of: target) == .settled }
+        let who = settled(.who) ? record.who : nil
+        let stake = settled(.stake) ? record.stake : nil
+        let people = record.people.filter { settled(.person($0.id)) }
+        let steps = record.steps.enumerated().filter { settled(.step($0.element.id)) }
+        let ending = settled(.ending) ? record.ending : nil
+        let episodes = record.episodes.filter { settled(.episode($0.episode)) }
+        guard who != nil || stake != nil || !steps.isEmpty || !episodes.isEmpty else { return nil }
+        func outline(_ number: Int) -> StoryJourneyContextPayload.Episode? {
+            episodes.first { $0.episode == number }.map {
+                .init(episode: $0.episode, title: $0.title, situation: $0.situation, conflict: $0.conflict, close: $0.close)
+            }
+        }
+        let episode = max(1, currentEpisode ?? 1)
+        let total = episodeTotal ?? episodes.map(\.episode).max()
+        return StoryJourneyContextPayload(
+            lead: who.map { "\($0.name)，\($0.identity)。\($0.task)" },
+            want: stake?.want, fear: stake?.fear, block: stake?.block, price: stake?.price,
+            people: people.map { .init(name: $0.name, identity: $0.identity, toLead: $0.bond.title, want: $0.want, manner: $0.pull) },
+            steps: steps.map { .init(number: $0.offset + 1, title: $0.element.title, action: $0.element.action, hook: $0.element.hook) },
+            ending: ending.map { [$0.got?.title, $0.paid.isEmpty ? nil : "交出：\($0.paid)", $0.action].compactMap { $0 }.joined(separator: "。") },
+            currentEpisodeOutline: outline(episode),
+            previousEpisodeOutline: episode > 1 ? outline(episode - 1) : nil,
+            endingMode: total.map { episode >= $0 ? "收场" : "留扣" },
+            previousEpisodeEndingText: previousEpisodeEndingText
+        )
     }
 
     static func buildBaguaPayload(_ record: BaguaRitualRecord?, currentEpisode: Int?, episodeTotal: Int? = nil,
@@ -824,6 +896,7 @@ nonisolated enum CreativeWritingContextBuilder {
         let materialsCoverage: CreativeMaterialCoverage
         let episodePlan: EpisodePlanEntry?
         let baguaRitual: BaguaRitualContextPayload?
+        let storyJourney: StoryJourneyContextPayload?
         let conversation: [ChatMessage]
         let omittedConversationMessages: Int
         let sourceManifest: [Manifest]

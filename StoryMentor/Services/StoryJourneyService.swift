@@ -45,7 +45,7 @@ enum StoryJourneyService {
     static func basePayload(_ target: StoryJourneyTarget, record: StoryJourneyRecord, frame: String,
                             stepsBefore: Int? = nil) -> [String: Any] {
         let before = Array(record.steps.prefix(stepsBefore ?? record.steps.count))
-        var payload: [String: Any] = ["frame": frame]
+        var payload: [String: Any] = ["frame": frame, "form": record.form == .hero ? "英雄之旅" : "自由生长"]
         if target.stage.orderIndex > StoryJourneyStage.who.orderIndex, let who = record.who, !who.isEmpty {
             payload["who"] = ["name": who.name, "identity": who.identity, "task": who.task]
         }
@@ -60,7 +60,10 @@ enum StoryJourneyService {
             ]
         }
         var people = record.people
-        if case .person(let id) = target { people.removeAll { $0.id == id } }
+        // 重出排在前面的人：排在他后面的还没亮相，不给它看（和盲猜那边 seen 的规矩一样）；立新的人时前面的都在
+        if case .person(let id) = target, let mine = people.firstIndex(where: { $0.id == id }) {
+            people = Array(people.prefix(mine))
+        }
         if target.stage.orderIndex >= StoryJourneyStage.people.orderIndex, !people.isEmpty {
             payload["people"] = people.map {
                 ["name": $0.name, "identity": $0.identity, "bond": $0.bond.title,
@@ -77,7 +80,8 @@ enum StoryJourneyService {
         if !notes.isEmpty { payload["notes"] = notes }
         let earlier = notesJSON(record.earlierNotes(before: target))
         if !earlier.isEmpty { payload["earlierNotes"] = earlier }
-        let guessed = record.avoided(for: target)
+        // 观众猜到的走向只是摆给作者看的；作者说了要避开，才交给模型
+        let guessed = record.avoidedIfAsked(for: target)
         if !guessed.isEmpty { payload["guessed"] = guessed }
         return payload
     }
@@ -88,6 +92,14 @@ enum StoryJourneyService {
         let index = record.steps.firstIndex { $0.id == id } ?? record.steps.count
         var payload = basePayload(target, record: record, frame: frame, stepsBefore: index)
         payload["mustLose"] = record.runsTooSmooth(before: index)
+        // 一站一站走的戏：这一步是哪一站、这一站做什么，照作者这条路上写的（没改过就是 Vogler 的）；
+        // 后面各站只给站名，叫它别提前写
+        if let station = record.station(at: index) {
+            let job = station.job.isEmpty ? "作者没有另写这一站要做什么：照站名的字面意思，和作者这一回合说的话落。" : station.job
+            payload["station"] = ["number": index + 1, "title": station.title, "job": job,
+                                  "isLast": record.isLastStation(index)] as [String: Any]
+            payload["upcoming"] = record.stations.dropFirst(index + 1).map(\.title)
+        }
         // 这一步上一次写出来局面没变：把那一版带上，叫它别再原地打转
         if record.steps.indices.contains(index), record.wasStalled(target) {
             payload["stalled"] = record.steps[index].action
@@ -150,6 +162,7 @@ enum StoryJourneyService {
             guard let bond = bond ?? existing?.bond else { throw incomplete }
             var payload = base()
             payload["bond"] = bond.title
+            payload["bondJob"] = bond.job
             let object = try jsonObject(from: try await call(.journeyPerson, payload, store: store, client: client))
             let person = StoryJourneyPerson(id: id, name: string(object["name"]), identity: string(object["identity"]), bond: bond,
                                             want: string(object["want"]), price: string(object["price"]),
@@ -246,6 +259,12 @@ enum StoryJourneyService {
         // 用滥的词已经叫它别用了，还用上两个以上才算没听
         let reused = StoryJourneyChecks.reused(overused, in: text)
         if reused.count >= 2 { hints["reused"] = reused }
+        // 英雄之旅最后一站不留悬念：钩子写成了一个问句，就叫它重写
+        if case .step(let id) = target, let index = drafted.steps.firstIndex(where: { $0.id == id }),
+           drafted.isLastStation(index),
+           drafted.steps[index].hook.contains("？") || drafted.steps[index].hook.contains("?") {
+            hints["closing"] = "上一次你把最后一站的 hook 写成了一个问句。全剧到这里收住：hook 改成观众离开时心里留下的一个画面或一句话，不许是问句，不许留悬念。"
+        }
         return hints
     }
 
@@ -255,7 +274,14 @@ enum StoryJourneyService {
                              client: any StoryAICompleting) async throws -> StoryJourneyRecord {
         let worn = overused(before: target, in: record)
         var hints: [String: Any] = worn.isEmpty ? [:] : ["overused": worn]
-        let first = try await draft(target, bond: bond, record: record, frame: frame, hints: hints, store: store, client: client)
+        let first: StoryJourneyRecord
+        do {
+            first = try await draft(target, bond: bond, record: record, frame: frame, hints: hints, store: store, client: client)
+        } catch let error as WorkbenchError {
+            // 模型偶尔漏掉一栏：再出一次，还不成才报给作者
+            guard case .message = error else { throw error }
+            first = try await draft(target, bond: bond, record: record, frame: frame, hints: hints, store: store, client: client)
+        }
         let found = faults(target, drafted: first, overused: worn)
         guard !found.isEmpty else { return first }
         hints.merge(found) { _, fault in fault }
@@ -264,17 +290,19 @@ enum StoryJourneyService {
     }
 
     /// 出一批几集的梗概，写回存档。total 是全剧集数。作者的话记在这一批头一集名下。
-    static func draftEpisodes(_ batch: StoryJourneyAllocation.Batch, total: Int, record: StoryJourneyRecord, frame: String,
-                              store: LockedBundleStore, client: any StoryAICompleting) async throws -> StoryJourneyRecord {
-        let target = StoryJourneyTarget.episode(batch.episodes.lowerBound)
+    /// 分集一批的输入。后面还没演到的各步不给它看，作者在那些步上说过的话、回头看写下的也不给：看得到，它就提前把戏演掉。
+    static func episodePayload(_ batch: StoryJourneyAllocation.Batch, total: Int, record: StoryJourneyRecord,
+                               frame: String) -> [String: Any] {
         let units = record.units
         func unitJSON(_ index: Int) -> [String: Any] {
             ["number": index, "title": units[index - 1].title, "action": units[index - 1].action, "hook": units[index - 1].hook]
         }
-        var payload = basePayload(target, record: record, frame: frame)
+        var payload = basePayload(.episode(batch.episodes.lowerBound), record: record, frame: frame)
         payload.removeValue(forKey: "settled")
         payload.removeValue(forKey: "previous")
-        // 后面还没演到的各步不给它看：看得到，它就提前把戏演掉
+        payload.removeValue(forKey: "earlierNotes")
+        let earlier = notesJSON(record.earlierNotes(forEpisodes: batch))
+        if !earlier.isEmpty { payload["earlierNotes"] = earlier }
         payload["played"] = (1..<batch.steps.lowerBound).filter { $0 <= units.count }.map(unitJSON)
         payload["isLastBatch"] = batch.episodes.upperBound >= total
         payload["lastEpisode"] = batch.episodes.upperBound
@@ -287,6 +315,14 @@ enum StoryJourneyService {
         if !before.isEmpty {
             payload["earlier"] = before.map { ["episode": $0.episode, "title": $0.title, "close": $0.close] as [String: Any] }
         }
+        return payload
+    }
+
+    static func draftEpisodes(_ batch: StoryJourneyAllocation.Batch, total: Int, record: StoryJourneyRecord, frame: String,
+                              store: LockedBundleStore, client: any StoryAICompleting) async throws -> StoryJourneyRecord {
+        let target = StoryJourneyTarget.episode(batch.episodes.lowerBound)
+        let units = record.units
+        let payload = episodePayload(batch, total: total, record: record, frame: frame)
         let object = try jsonObject(from: try await call(.journeyEpisodes, payload, store: store, client: client))
         let words = record.authorWords(upTo: target)
         var fresh: [StoryJourneyEpisode] = []
@@ -329,7 +365,11 @@ enum StoryJourneyService {
         let hook = (payload["previous"] as? [String: String])?["hook"]
         payload.removeValue(forKey: "previous")
         if let hook { payload["hook"] = hook }
-        var next = target.stage.title + "：" + target.stage.goal
+        var next = target.stage.title(in: record.form) + "：" + target.stage.goal(in: record.form)
+        if case .step(let id) = target, let station = record.station(for: id) {
+            let number = (record.steps.firstIndex { $0.id == id } ?? record.steps.count) + 1
+            next = "第 \(number) 站「\(station.title)」：\(station.plain)"
+        }
         if let bond { next += "这一回合立的是「" + bond.title + "」。" }
         payload["next"] = next
         payload["asked"] = record.askedQuestions

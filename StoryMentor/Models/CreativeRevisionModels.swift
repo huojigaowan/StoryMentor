@@ -201,6 +201,8 @@ nonisolated struct CreativeIntent: Codable, Equatable, Identifiable, Sendable {
     let episodePlan: CreativeEpisodePlan?
     /// 八卦周天演算法全流程产出的推演成果（中宫立主脑、生旦谱、周天八折、排场录、分集纪）
     let baguaRitual: BaguaRitualRecord?
+    /// 故事页一回合一回合落定的设计（讲谁、他要什么、身边的人、各步、分集）
+    let storyJourney: StoryJourneyRecord?
     /// 当前写作对应的真实集数序号（如 1, 2, 3...）
     let episodeOrdinal: Int?
 
@@ -211,6 +213,7 @@ nonisolated struct CreativeIntent: Codable, Equatable, Identifiable, Sendable {
          storyNotes: [CreativeStoryNote]? = nil, storyMaterials: [CreativeStoryMaterial]? = nil,
          episodePlan: CreativeEpisodePlan? = nil,
          baguaRitual: BaguaRitualRecord? = nil,
+         storyJourney: StoryJourneyRecord? = nil,
          episodeOrdinal: Int? = nil) {
         self.id = id
         self.projectID = projectID
@@ -225,6 +228,7 @@ nonisolated struct CreativeIntent: Codable, Equatable, Identifiable, Sendable {
         self.storyMaterials = storyMaterials
         self.episodePlan = episodePlan
         self.baguaRitual = baguaRitual
+        self.storyJourney = storyJourney
         self.episodeOrdinal = episodeOrdinal
     }
 }
