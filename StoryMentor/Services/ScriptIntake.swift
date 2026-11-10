@@ -65,7 +65,6 @@ enum ScriptIntake {
         var wroteBodies: Bool
         var wroteCharacterDraft: Bool
         var wroteOutlineDraft: Bool
-        var usedAPI: Bool
         var summary: String
     }
 
@@ -79,7 +78,7 @@ enum ScriptIntake {
     }
 
     static func read(url: URL) throws -> String {
-        try LogicAuditService.importText(url, characterLimit: characterLimit)
+        try PlainTextImport.importText(url, characterLimit: characterLimit)
     }
 
     static func readSource(url: URL) throws -> ImportedSource {
@@ -248,78 +247,20 @@ enum ScriptIntake {
         )
     }
 
-    static func extractionInput(_ document: Document) -> String {
-        let listing = document.scenes.prefix(80).map {
-            "第\($0.episode)集第\($0.scene)场 \($0.heading)｜\($0.summary)"
-        }.joined(separator: "\n")
-        let sample = String(document.text.prefix(24_000))
-        return """
-        文件名：\(document.fileName)
-        集数：\(document.parts.count)
-        场数：\(document.scenes.count)
-        结构：
-        \(listing)
-
-        正文节选（只根据这些原文提取，不要补写后文没有的情节）：
-        \(sample)
-        """
-    }
-
-    static func decodeElements(_ raw: String, fallback: Elements) -> Elements? {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("```") {
-            text = text.replacingOccurrences(of: "```json", with: "")
-            text = text.replacingOccurrences(of: "```", with: "")
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard let data = text.data(using: .utf8),
-              let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return nil }
-        let characters = payload.characters.trimmingCharacters(in: .whitespacesAndNewlines)
-        let outline = payload.outline.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !characters.isEmpty, outline.contains("第"), outline.contains("集") else { return nil }
-        let notes = payload.scenes ?? fallback.scenes
-        return Elements(
-            logline: payload.logline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback.logline : payload.logline,
-            synopsis: payload.synopsis.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback.synopsis : payload.synopsis,
-            charactersMarkdown: characters,
-            outlineMarkdown: outline,
-            scenes: notes,
-            source: "模型"
-        )
-    }
-
     static func ingest(
         url: URL,
         project: StoryProject,
         context: ModelContext,
-        client: (any StoryAICompleting)? = nil,
         store override: LockedBundleStore? = nil
     ) async throws -> Result {
         let source = try readSource(url: url)
         let text = source.text
         let document = analyze(fileName: url.lastPathComponent, text: text)
-        var elements = offlineElements(document)
-        var usedAPI = false
-        var note = ""
+        let elements = offlineElements(document)
         let store = try override ?? LockedBundleStore.project(project.id)
         try store.write(text, to: "research/source-original.md")
-        if let client {
-            do {
-                let raw = try await client.perform(
-                    task: .extractScript, input: extractionInput(document), store: store, revising: nil
-                ).content
-                if let decoded = decodeElements(raw, fallback: elements) {
-                    elements = decoded
-                    usedAPI = true
-                } else {
-                    note = "模型返回的要素不可用，已保留按正文结构提取的结果。"
-                }
-            } catch {
-                note = "模型没有完成提取，已保留按正文结构提取的结果。"
-            }
-        }
         return try await apply(
-            document: document, elements: elements, usedAPI: usedAPI, note: note,
+            document: document, elements: elements,
             project: project, context: context, store: store, originalSource: source
         )
     }
@@ -327,8 +268,6 @@ enum ScriptIntake {
     static func apply(
         document: Document,
         elements: Elements,
-        usedAPI: Bool,
-        note: String = "",
         project: StoryProject,
         context: ModelContext,
         store override: LockedBundleStore? = nil,
@@ -352,7 +291,7 @@ enum ScriptIntake {
             "已读入 \(document.fileName)。",
             "\(document.parts.count) 集，\(document.scenes.count) 场。",
             "分集按原稿出现顺序统一重新编号，重复集号的正文全部保留。",
-            usedAPI ? "要素来自模型。" : "要素按正文结构提取。未调用模型。"
+            "要素按正文结构提取。"
         ]
         if wroteBodies {
             lines.append("空白项目已写入分集正文。")
@@ -364,7 +303,6 @@ enum ScriptIntake {
         } else {
             lines.append("已有人设或大纲草稿，没有覆盖。要素保存在导入记录里。")
         }
-        if !note.isEmpty { lines.append(note) }
         let summary = lines.joined(separator: "")
         try store.write(summary, to: statusPath)
         return Result(
@@ -374,7 +312,6 @@ enum ScriptIntake {
             wroteBodies: wroteBodies,
             wroteCharacterDraft: wroteCharacters,
             wroteOutlineDraft: wroteOutline,
-            usedAPI: usedAPI,
             summary: summary
         )
     }
@@ -391,6 +328,23 @@ enum ScriptIntake {
     static func textIsEmpty(_ project: StoryProject) -> Bool {
         !project.episodes.contains { !$0.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             && project.screenplayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// A plain-text import: the source kept in the project folder, and the
+    /// episodes put into 正文 when it has no text yet. Returns whether they
+    /// went in and a one-line summary.
+    static func importText(_ source: String, fileName: String, cleaningSymbols: Bool = false,
+                           project: StoryProject, context: ModelContext,
+                           store: LockedBundleStore) throws -> (filled: Bool, summary: String) {
+        let document = analyze(fileName: fileName, text: source, cleaningSymbols: cleaningSymbols)
+        try keepSource(document, original: source, store: store)
+        let filled = try fillEmptyText(document.parts, project: project, context: context,
+            sourceFormat: cleaningSymbols ? .fountain : .plainText, sourceFileName: fileName)
+        let summary = filled
+            ? "已读入 \(fileName)，正文按集放好了。"
+            : "已读入 \(fileName)。正文里已经有内容，没有改动。"
+        try store.write(summary, to: statusPath)
+        return (filled, summary)
     }
 
     /// Puts the episodes into 正文 when it has no text at all; otherwise
@@ -477,13 +431,5 @@ enum ScriptIntake {
             $0.count >= 4 && !FountainParser.isSceneHeading($0) && !$0.hasPrefix("第") && !$0.hasPrefix("#")
         } ?? ""
         return String(line.prefix(42))
-    }
-
-    private struct Payload: Codable {
-        var logline: String
-        var synopsis: String
-        var characters: String
-        var outline: String
-        var scenes: [SceneNote]?
     }
 }

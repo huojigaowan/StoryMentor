@@ -181,41 +181,6 @@ struct ScreenplayToolsTests {
         #expect(linda?.scenes == [1])
     }
 
-    @Test func quoteCheckFlagsSpeakerMismatchAndNewLines() {
-        let source = """
-        内. 房间 - 夜
-
-        林岚
-        你怎么知道里面是车票？
-
-        陈默
-        这张票是我的。
-        """
-        let candidate = "林岚说：“这张票是我的。”\n陈默说：“全新的一句话。”"
-        let findings = CreativeOutputChecks.quoteFindings(candidate: candidate, sourceText: source)
-        #expect(findings.contains { $0.kind == .speakerMismatch })
-        #expect(findings.contains { $0.kind == .newQuote })
-    }
-
-    @Test func constraintChecksReadLengthAndEnding() {
-        let instruction = "写 60 字内，末句必须“手机又响了。”"
-        #expect(CreativeOutputChecks.lengthLimit(in: instruction) == 60)
-        #expect(CreativeOutputChecks.requiredEnding(in: instruction) == "手机又响了。")
-        let long = String(repeating: "字", count: 80) + "\n别的话。"
-        let findings = CreativeOutputChecks.findings(candidate: long, original: "", sourceText: "", instruction: instruction)
-        #expect(findings.contains { $0.kind == .length })
-        #expect(findings.contains { $0.kind == .ending })
-    }
-
-    @Test func sanitizeReplacesInternalProtocolWords() {
-        let text = "proposal 返回 null；参考了 storyNotes·planned 与 sourceManifest。"
-        let cleaned = CreativeOutputChecks.sanitize(text)
-        #expect(!cleaned.contains("proposal"))
-        #expect(!cleaned.contains("storyNotes"))
-        #expect(!cleaned.contains("sourceManifest"))
-        #expect(!cleaned.contains("null"))
-    }
-
     @Test func printedScriptContinuesDialogueAcrossPages() throws {
         // 同一个人物连续说的对白行紧接着排，中间不留空行。
         // 每句都很短，免得被推断成动作；160 句足以在一页之外继续。

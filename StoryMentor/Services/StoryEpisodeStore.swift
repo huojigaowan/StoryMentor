@@ -189,9 +189,13 @@ enum StoryEpisodeStore {
     /// `deleted-episodes/` in the project folder. Their workspaces are deleted
     /// and tombstoned so startup repair cannot bring one back as a recovered
     /// project. A project always keeps one episode to write in.
+    /// Where an older version kept an episode's 正文整理. It moves out with
+    /// the episode; nothing reads it any more.
+    static func legacyDigestPath(_ episodeID: UUID) -> String { "story-digests/\(episodeID.uuidString).json" }
+
     @discardableResult
     static func delete(_ targets: [StoryEpisode], project: StoryProject, in context: ModelContext,
-                       store override: LockedBundleStore? = nil, digests: StoryDigestCoordinator? = nil) throws -> Deletion {
+                       store override: LockedBundleStore? = nil) throws -> Deletion {
         let ids = Set(targets.map(\.id)).intersection(project.episodes.map(\.id))
         guard !ids.isEmpty else { return Deletion(ordinals: [], madeBlankEpisode: false, backupFolder: nil) }
         ScreenplayEditorSync.flush(projectID: project.id)
@@ -210,9 +214,9 @@ enum StoryEpisodeStore {
                 try store.write(text, to: "\(folder)/\(backupName(for: episode)).fountain")
                 keptFiles = true
             }
-            let digest = try store.url(StoryDigestStore.path(for: episode.id))
+            let digest = try store.url(legacyDigestPath(episode.id))
             if FileManager.default.fileExists(atPath: digest.path) {
-                let target = try store.url("\(folder)/\(StoryDigestStore.path(for: episode.id))")
+                let target = try store.url("\(folder)/\(legacyDigestPath(episode.id))")
                 try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try FileManager.default.moveItem(at: digest, to: target)
                 keptFiles = true
@@ -266,7 +270,6 @@ enum StoryEpisodeStore {
         }
         project.touch()
         try ProjectPersistenceStore.savePendingChanges(in: context)
-        (digests ?? StoryDigestCoordinator.shared).load(projectID: project.id, store: store)
         return Deletion(ordinals: ordinals, madeBlankEpisode: blank != nil, backupFolder: keptFiles ? folder : nil)
     }
 

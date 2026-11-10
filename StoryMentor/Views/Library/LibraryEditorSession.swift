@@ -176,8 +176,8 @@ final class LibraryEditorSession {
     @ObservationIgnored var sheetLocator: ((Int) -> (id: UUID, start: Int)?)?
     /// Takes, right now, what the 文库 wrote into these sheets itself (分断).
     @ObservationIgnored var adoptHandler: (() -> Void)?
-    @ObservationIgnored var aiCaptureHandler: (() throws -> LibraryAIEditorSnapshot)?
-    @ObservationIgnored var aiCommitHandler: ((LibraryAIEditorCommit) throws -> String)?
+    @ObservationIgnored var captureHandler: (() throws -> LibraryEditorSnapshot)?
+    @ObservationIgnored var commitHandler: ((LibraryEditorCommit) throws -> String)?
     @ObservationIgnored var historyCommitHandler: ((LibraryDocumentRestoreCommit) throws -> String)?
     @ObservationIgnored var publicationError: String?
     /// The next editor to open here takes the keyboard (a new sheet).
@@ -334,7 +334,7 @@ final class LibraryEditorSession {
             action: "转换标记")
     }
 
-    /// Writes `text` at the selection as one undoable step (插入, AI 采用).
+    /// Writes `text` at the selection as one undoable step (插入, 恢复历史).
     func insert(_ text: String, action: String) {
         guard let textView, textView.isEditable else { return }
         let range = textView.selectedRange()

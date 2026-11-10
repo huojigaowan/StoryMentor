@@ -193,7 +193,6 @@ final class LibraryWorkspaceModel {
     /// The panes, their tabs and what each shows.
     private(set) var layout: LibraryPaneLayout
     let sync: LibraryEditorSync
-    let novelAI = LibraryAIWorkspace.shared
     /// Each sheet's links, read once per change, for 关系图.
     @ObservationIgnored let graphIndex = LibraryGraphIndex()
 
@@ -448,9 +447,8 @@ final class LibraryWorkspaceModel {
     }
 
     /// Before leaving the 文库 or quitting: everything typed goes in and is
-    /// saved, even text the model lost to another part of the app rolling back.
+    /// saved, even text another part of the app lost by rolling back.
     func flush(_ context: ModelContext) {
-        novelAI.flush()
         publishAll()
         save(context)
         do { try LibraryDocumentHistory.shared.flush() }

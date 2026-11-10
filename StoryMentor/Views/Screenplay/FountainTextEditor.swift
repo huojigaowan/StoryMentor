@@ -158,7 +158,6 @@ final class FountainEditorController {
 
     /// The text the paper shows now. Just after another episode opens it can
     /// still be the old one for a moment.
-    var shownText: String? { coordinator?.textView?.string }
 
     var pageSlices: [ScreenplayPageSlice] {
         (coordinator?.textView as? ScreenplayPaperTextView)?.pageSlices ?? []
@@ -202,68 +201,13 @@ final class FountainEditorController {
         coordinator?.insertParagraphs(lines, afterParagraphAt: location, actionName: actionName) ?? false
     }
 
-    func applySelectionRevision(_ snapshot: ScreenplaySelectionSnapshot, proposal: String, documentID: UUID) throws {
-        guard let coordinator, let textView = coordinator.textView, textView.isEditable else {
-            throw WorkbenchError.message("当前剧本不可编辑。")
-        }
-        try snapshot.validate(documentID: documentID, text: textView.string)
-        guard coordinator.replaceRange(snapshot.range, with: proposal) else {
-            throw WorkbenchError.message("未能替换所选内容，原稿未更改。")
-        }
-        coordinator.screenplayUndoManager.setActionName("AI 修改所选剧本")
-    }
-
-    /// Adopts a reviewed creative candidate, or its inverse, only against the
-    /// exact captured buffer. The caller validates project/document identity.
-    /// A whole scene or episode uses the same path without a selection cap.
-    func applyCreativeReplacement(baseline: String, range: NSRange, replacement: String, actionName: String) throws {
-        let coordinator = try validatedCreativeCoordinator(baseline: baseline, range: range)
-        guard coordinator.replaceRange(range, with: replacement) else {
-            throw WorkbenchError.message("未能采用试稿，原稿未更改。")
-        }
-        coordinator.screenplayUndoManager.setActionName(actionName)
-    }
-
-    /// The durable commit stays synchronous on the main actor. Only a fully
-    /// committed candidate enters native undo history; a failed save restores
-    /// the attributed buffer without deleting the author's older undo/redo.
-    func applyCreativeReplacementTransaction(
-        baseline: String, range: NSRange, replacement: String, actionName: String,
-        elementChoices: [ProposalElementChoice] = [],
-        commit: () throws -> Void
-    ) throws {
-        let coordinator = try validatedCreativeCoordinator(baseline: baseline, range: range)
-        try coordinator.replaceCreativeRange(range, with: replacement, actionName: actionName,
-                                             elementChoices: elementChoices, commit: commit)
-    }
-
     /// IME composition still owns the buffer; no buffer switch may happen now.
     var hasMarkedText: Bool {
         coordinator?.textView?.hasMarkedText() ?? false
     }
 
-    private func validatedCreativeCoordinator(baseline: String, range: NSRange) throws -> FountainTextEditor.Coordinator {
-        guard let coordinator, let textView = coordinator.textView, textView.isEditable else {
-            throw WorkbenchError.message("当前剧本不可编辑。")
-        }
-        guard !textView.hasMarkedText() else {
-            throw WorkbenchError.message("请先完成正在输入的文字，再采用试稿。")
-        }
-        guard textView.string.utf16.elementsEqual(baseline.utf16) else {
-            throw WorkbenchError.message("正文已改变，请根据当前正文重新试写；原稿未更改。")
-        }
-        let length = baseline.utf16.count
-        guard range.location != NSNotFound, range.location >= 0, range.length >= 0,
-              range.location <= length, range.length <= length - range.location,
-              let swiftRange = Range(range, in: baseline), NSRange(swiftRange, in: baseline) == range,
-              ScreenplayTextLayoutGeometry.textRange(range, in: textView) != nil else {
-            throw WorkbenchError.message("试稿范围不再有效，原稿未更改。")
-        }
-        return coordinator
-    }
-
-    /// Adoption commits the model synchronously. Reflect it in TextKit before
-    /// a subsequent selection or flush can read the previous live buffer.
+    /// Text replaced from outside the editor (an episode split). Reflect it in
+    /// TextKit before a later selection or flush reads the old buffer.
     func presentExternalText(_ text: String, selecting range: NSRange) {
         guard let coordinator else { return }
         coordinator.replaceExternalText(text)
@@ -276,24 +220,6 @@ final class FountainEditorController {
         view.isContinuousSpellCheckingEnabled = true
         view.showGuessPanel(nil)
         view.checkSpelling(nil)
-    }
-}
-
-/// Marks a proposal buffer: the fixed formal text on either side of the
-/// candidate window, and the formal excerpt the window replaces. Edits outside
-/// the window are refused, so the formal text shown around a trial is exact.
-struct ProposalEditingFrame: Equatable {
-    let prefixUTF16: Int
-    let suffixUTF16: Int
-    let original: String
-
-    func window(length: Int) -> NSRange {
-        NSRange(location: min(prefixUTF16, length), length: max(0, length - prefixUTF16 - suffixUTF16))
-    }
-
-    func allows(_ range: NSRange, length: Int) -> Bool {
-        let window = window(length: length)
-        return range.location >= window.location && NSMaxRange(range) <= NSMaxRange(window)
     }
 }
 
@@ -312,10 +238,8 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
     var productionOptionsOverride: ScreenplayProductionOptions?
     var sceneIDsOverride: [String]?
     var documentTitleOverride: String?
-    var proposalFrame: ProposalEditingFrame?
-    var onRefusedEdit: (() -> Void)?
     /// Height of controls floating over the bottom of the page. The scroll
-    /// view keeps the caret and the trial window above them.
+    /// view keeps the caret above them.
     var bottomOverlayInset: CGFloat = 0
     /// The theme's paper and ink on screen; export ignores both.
     var paperColor = ScreenplayPaperColor.white
@@ -345,7 +269,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             && lhs.productionOptionsOverride == rhs.productionOptionsOverride
             && lhs.sceneIDsOverride == rhs.sceneIDsOverride
             && lhs.documentTitleOverride == rhs.documentTitleOverride
-            && lhs.proposalFrame == rhs.proposalFrame
             && lhs.bottomOverlayInset == rhs.bottomOverlayInset
             && lhs.paperColor == rhs.paperColor
             && lhs.studioSession === rhs.studioSession
@@ -415,9 +338,7 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             .backgroundColor: NSColor.selectedTextBackgroundColor,
             .foregroundColor: NSColor.selectedTextColor
         ]
-        textView.setAccessibilityLabel(proposalFrame == nil
-            ? "剧本正文，可自由编辑"
-            : "试稿纸面：正式稿保持不变，只能修改标为试稿的段落")
+        textView.setAccessibilityLabel("剧本正文，可自由编辑")
         textView.usesFindBar = true
         textView.string = text
         scrollView.documentView = textView
@@ -437,7 +358,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         }
         coordinator.focus(scene: focusSceneIndex)
         coordinator.updateCurrentElement()
-        coordinator.updateProposalMarks()
         return scrollView
     }
 
@@ -535,9 +455,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         if receivedExternalText || assignmentsChanged || elementStylesChanged {
             context.coordinator.updateCurrentElement()
         }
-        if receivedExternalText || context.coordinator.lastProposalFrame != proposalFrame {
-            context.coordinator.updateProposalMarks()
-        }
     }
 
     @MainActor
@@ -622,7 +539,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
         var isProgrammaticEdit = false
         var lastDocumentOptions: ScreenplayDocumentOptions?
         var lastProductionOptions: ScreenplayProductionOptions?
-        var lastProposalFrame: ProposalEditingFrame?
 
         init(_ parent: FountainTextEditor) {
             self.parent = parent
@@ -706,7 +622,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                                              userInitiated: !isProgrammaticEdit && !screenplayUndoManager.isUndoing && !screenplayUndoManager.isRedoing)
             }
             (textView as? ScreenplayPaperTextView)?.invalidateContentCache()
-            if parent.proposalFrame != nil { updateProposalMarks() }
             let edit: FountainTextEdit?
             if let compositionEdit {
                 // The parser still indexes the committed document. An IME's final
@@ -807,10 +722,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 max(beforeNSString.length - safeLocation, 0)
             )
             let safeRange = NSRange(location: safeLocation, length: safeLength)
-            if let frame = parent.proposalFrame, !frame.allows(safeRange, length: beforeNSString.length) {
-                refuseProposalEdit()
-                return false
-            }
             if !isTidyingPaste, !isProgrammaticEdit,
                parent.studioSession?.project.currentEpisode?.sourceFormat.preservesLiteralText != true,
                let replacementString,
@@ -1457,48 +1368,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             return true
         }
 
-        func replaceCreativeRange(_ range: NSRange, with replacement: String, actionName: String,
-                                  elementChoices: [ProposalElementChoice] = [],
-                                  commit: () throws -> Void) throws {
-            guard let textView else { throw WorkbenchError.message("当前剧本不可编辑。") }
-            let before = commandSnapshot(in: textView)
-            guard replaceRange(range, with: replacement, recordsUndo: false) else {
-                throw WorkbenchError.message("未能采用试稿，原稿未更改。")
-            }
-            // Element choices the author made on the trial paper belong to the
-            // same act. They join the one undo step registered below.
-            if !elementChoices.isEmpty {
-                screenplayUndoManager.disableUndoRegistration()
-                invalidateParagraphCache()
-                let paragraphs = paragraphSnapshots()
-                for choice in elementChoices {
-                    let location = range.location + choice.offset
-                    if let paragraph = paragraphs.first(where: { $0.utf16Range.location == location }) {
-                        applyElement(choice.elementStyleID, to: paragraph)
-                    }
-                }
-                screenplayUndoManager.enableUndoRegistration()
-            }
-            do {
-                try commit()
-            } catch {
-                // restoreCommandSnapshot normally registers the inverse for
-                // redo. Suppress it here: the failed transaction was never an
-                // author action and must leave no entry in either stack.
-                let previousProgrammaticEdit = isProgrammaticEdit
-                isProgrammaticEdit = true
-                screenplayUndoManager.disableUndoRegistration()
-                restoreCommandSnapshot(before)
-                screenplayUndoManager.enableUndoRegistration()
-                isProgrammaticEdit = previousProgrammaticEdit
-                throw error
-            }
-            screenplayUndoManager.beginUndoGrouping()
-            screenplayUndoManager.registerUndo(withTarget: self) { $0.restoreCommandSnapshot(before) }
-            screenplayUndoManager.setActionName(actionName)
-            screenplayUndoManager.endUndoGrouping()
-        }
-
         @discardableResult
         func configureStudio() -> Bool {
             guard let paper = textView as? ScreenplayPaperTextView else { return false }
@@ -2027,17 +1896,10 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
                 return true
             }
 
-            let window = parent.proposalFrame?.window(length: (textView.string as NSString).length)
             let selectedParagraphs = paragraphSnapshots().filter { paragraph in
-                guard NSIntersectionRange(paragraph.utf16Range, selection).length > 0 else { return false }
-                guard let window else { return true }
-                return paragraph.utf16Range.location >= window.location
-                    && paragraph.utf16Range.location < NSMaxRange(window)
+                NSIntersectionRange(paragraph.utf16Range, selection).length > 0
             }
-            guard !selectedParagraphs.isEmpty else {
-                if window != nil { refuseProposalEdit() }
-                return true
-            }
+            guard !selectedParagraphs.isEmpty else { return true }
 
             var assignments = parent.paragraphAssignments
             let selectedIndices = Set(selectedParagraphs.map(\.index))
@@ -2085,32 +1947,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
 
         /// Formal text around a trial stays exact. Say so quietly; the caret
         /// does not jump and nothing is written.
-        func refuseProposalEdit() {
-            NSSound.beep()
-            parent.onRefusedEdit?()
-        }
-
-        /// The trial window, its changed lines and deletion points, drawn in the
-        /// paper's margin. Labels, not colour alone, distinguish the trial.
-        func updateProposalMarks() {
-            lastProposalFrame = parent.proposalFrame
-            guard let paper = textView as? ScreenplayPaperTextView else { return }
-            guard let frame = parent.proposalFrame else {
-                paper.proposalMarks = nil
-                return
-            }
-            let value = paper.string as NSString
-            let window = frame.window(length: value.length)
-            let candidate = value.substring(with: window)
-            let hunks = ProposalDiff.hunks(original: frame.original, candidate: candidate)
-            paper.proposalMarks = ScreenplayProposalMarks(
-                window: window,
-                changed: hunks.filter { !$0.isPureDeletion }.map {
-                    NSRange(location: window.location + $0.candidateRange.location, length: $0.candidateRange.length)
-                },
-                deletions: hunks.filter(\.isPureDeletion).map { window.location + $0.candidateRange.location })
-        }
-
         func applyElement(_ styleID: String, paragraphIndex: Int? = nil) {
             ensureParagraphCache()
             // The caret is the line the writer is looking at. The remembered
@@ -2146,14 +1982,6 @@ struct FountainTextEditor: NSViewRepresentable, Equatable {
             to paragraph: FountainParagraphSnapshot
         ) {
             guard let style = style(withID: styleID), let textView, let storage = textView.textStorage else { return }
-            if let frame = parent.proposalFrame {
-                let window = frame.window(length: storage.length)
-                guard paragraph.utf16Range.location >= window.location,
-                      paragraph.utf16Range.location < max(NSMaxRange(window), window.location + 1) else {
-                    refuseProposalEdit()
-                    return
-                }
-            }
             setAssignment(
                 styleID: style.id,
                 paragraphIndex: paragraph.index,
@@ -3157,7 +2985,6 @@ enum ScreenplayElementFontFace {
         return nil
     }
 }
-
 
 /// Toolbar element picker. SwiftUI `Menu` in a toolbar does not deliver item
 /// clicks on this SDK, so the choice goes through an AppKit menu.

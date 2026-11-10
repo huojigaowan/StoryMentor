@@ -83,8 +83,7 @@ struct FountainEditorLifecycleTests {
             }),
             elementStyles: ScreenplayElementStyleDefinition.defaultStyles,
             controller: controller,
-            focusSceneIndex: -1,
-            proposalFrame: ProposalEditingFrame(prefixUTF16: 0, suffixUTF16: 0, original: text)
+            focusSceneIndex: -1
         )
     }
 

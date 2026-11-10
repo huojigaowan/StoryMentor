@@ -6,38 +6,6 @@ import Testing
 
 @MainActor
 struct ScreenplayStoryPlanTests {
-    @Test func aiBoardContextKeepsTheTimelineAndTemplatesButNeverBoardIdeas() throws {
-        let projectID = UUID()
-        defer { if let root = try? LockedBundleStore.project(projectID).root { try? FileManager.default.removeItem(at: root) } }
-        var plan = ScreenplayStoryPlan()
-        let idea = ScreenplayBeat(title: "灵感甲", body: "只是头脑风暴")
-        let placed = ScreenplayBeat(title: "时间线卡片", body: "完整卡片正文", templateAreaRaw: WorkshopArea.characters.rawValue)
-        let scheduled = ScreenplayBeat(title: "排进第三集的节拍", body: "已经决定的节拍")
-        plan.beats = [idea, placed, scheduled]
-        plan.place(placed.id, episode: 3, lane: "sequences", start: 2)
-        plan.place(scheduled.id, episode: 3, lane: "beats")
-        try SeriesStoryPlanStore.write(plan, projectID: projectID)
-        let context = try PromptAssembler.beatBoardContext(store: LockedBundleStore.project(projectID))
-        #expect(!context.text.contains("灵感甲"))
-        #expect(!context.text.contains("只是头脑风暴"))
-        #expect(context.text.contains("时间线卡片"))
-        #expect(context.text.contains("已经决定的节拍"))
-        #expect(context.text.contains("### 第3集"))
-        #expect(context.text.contains("第3集 · 大纲 2 · 第2–2.5页"))
-        #expect(context.text.contains("人物"))
-        #expect(context.text.contains("身份事实："))
-        #expect(context.text.contains("</完整节拍板>"))
-        #expect(!context.fingerprint.isEmpty)
-    }
-
-    @Test func aiBoardContextUsesSuppliedRootAndRejectsCorruptBoard() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("board-context-\(UUID().uuidString)", isDirectory: true)
-        let store = LockedBundleStore(root: root)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try store.write("not-json", to: SeriesStoryPlanStore.path)
-        #expect(throws: (any Error).self) { try PromptAssembler.beatBoardContext(store: store) }
-    }
-
     @Test func legacyDocumentsGetAStableEmptyPlanAndKeepTheirSettings() throws {
         let data = Data(#"{"pageWidth":595,"headerLeft":"旧稿","targetScriptLength":90}"#.utf8)
         let a = try JSONDecoder().decode(ScreenplayDocumentOptions.self, from: data)
@@ -61,8 +29,6 @@ struct ScreenplayStoryPlanTests {
         #expect(plan.lane("beats")?.title == "主线")
         let reopened = try JSONDecoder().decode(ScreenplayStoryPlan.self, from: JSONEncoder().encode(plan))
         #expect(reopened == plan)
-        #expect(ScreenplayTimelineLayout.lanesHeight(plan.lanes) == 156)
-        #expect(ScreenplayTimelineLayout.height(lanes: plan.lanes) == 215)
         plan.resizeLane("beats", height: -100)
         #expect(plan.lane("beats")?.height == ScreenplayOutlineLane.minimumHeight)
         plan.resizeLane("beats", height: .nan)
@@ -71,8 +37,6 @@ struct ScreenplayStoryPlanTests {
         #expect(try JSONDecoder().decode(ScreenplayOutlineLane.self, from: oversized).height == ScreenplayOutlineLane.maximumHeight)
         let undersized = Data(#"{"id":"small","title":"大纲","height":-5}"#.utf8)
         #expect(try JSONDecoder().decode(ScreenplayOutlineLane.self, from: undersized).height == ScreenplayOutlineLane.minimumHeight)
-        #expect(ScreenplayTimelineLayout.barHeight(laneHeight: ScreenplayOutlineLane.minimumHeight) >= 14)
-        #expect(ScreenplayTimelineLayout.visibleHeight(lanes: plan.lanes, maximum: 120) == 120)
     }
 
     @Test func resizingOneLaneSavesAcrossReopeningAndIsOneUndoStep() throws {
@@ -552,8 +516,8 @@ struct ScreenplayStoryPlanTests {
         #expect(ScreenplayTimelineLayout.gridInterval(pointsPerPage: 120) == 0.5)
         #expect(ScreenplayTimelineLayout.clampedPointsPerPage(10_000) == ScreenplayTimelineLayout.maximumPointsPerPage)
         #expect(ScreenplayTimelineLayout.clampedPointsPerPage(.nan) == ScreenplayTimelineLayout.defaultPointsPerPage)
-        #expect(ScreenplayTimelineLayout.height(lanes: ScreenplayOutlineLane.standard)
-                == 2 * ScreenplayOutlineLane.defaultHeight + ScreenplayTimelineLayout.rulerHeight
+        #expect(ScreenplayTimelineLayout.height(lanes: 2)
+                == 2 * ScreenplayTimelineLayout.laneHeight + ScreenplayTimelineLayout.rulerHeight
                     + ScreenplayTimelineLayout.scriptHeight + ScreenplayTimelineLayout.scrollerHeight)
     }
 

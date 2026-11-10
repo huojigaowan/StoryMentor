@@ -61,7 +61,7 @@ struct MarkdownFile: Identifiable {
         } catch {
             throw WorkbenchError.message("读取文件失败：\(error.localizedDescription)")
         }
-        guard let text = try? LogicAuditService.decodePlainText(data) else {
+        guard let text = try? PlainTextImport.decodePlainText(data) else {
             throw WorkbenchError.message("无法识别文件的文字编码。请另存为 UTF-8 后再打开。")
         }
         self.url = url

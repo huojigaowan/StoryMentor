@@ -39,11 +39,6 @@ nonisolated struct LockedArtifact: Codable, Identifiable, Hashable, Sendable {
 nonisolated struct LockedBundle: Codable, Sendable {
     var schemaVersion = 1
     var artifacts: [LockedArtifact] = []
-    var hasRequiredLocks: Bool {
-        [LockKind.characters, .opening, .outline].allSatisfy { kind in
-            artifacts.contains { $0.kind == kind && $0.locked }
-        }
-    }
 }
 
 nonisolated enum WorkbenchError: LocalizedError {

@@ -1045,17 +1045,6 @@ extension ScreenplayWorkspaceState {
         )
     }
 
-    func beginGeneration(totalScenes: Int) {
-        generationStatus = "running"
-        generationCompletedScenes = 0
-        generationTotalScenes = max(totalScenes, 0)
-        generationCurrentScene = 0
-        generationMessage = "正在准备逐场写作"
-        generationStartedAt = .now
-        generationFinishedAt = nil
-        updatedAt = .now
-    }
-
     func updateGeneration(
         completed: Int,
         current: Int,

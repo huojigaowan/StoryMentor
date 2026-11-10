@@ -6,7 +6,6 @@ struct StoryPillarTests {
     @Test func theLibraryIsThemeCharactersPlotThenWhatIsLeftToSort() {
         #expect(StoryMaterialGroup.allCases == [.theme, .characters, .plot, .legacy])
         #expect(StoryMaterialGroup.allCases.map(\.title) == ["主题", "人物", "情节", "待整理"])
-        #expect(StoryMaterialGroup.digestGroups == [.theme, .characters, .plot])
         #expect(WorkshopArea.theme.pillar == .theme)
         #expect(WorkshopArea.characters.pillar == .character)
         #expect(WorkshopArea.structure.pillar == .plot)
@@ -52,16 +51,6 @@ struct StoryPillarTests {
         #expect(form["1/10"] == "女儿被绑架")
         #expect(form["10/10"].hasPrefix("她回到家"))
         #expect(StoryPillar.plot.fields.map(\.label).filter { $0.hasSuffix("/10") }.count == 10)
-    }
-
-    @Test func theAIIsGivenTheColumnsAndTheChecklist() {
-        #expect(WorkshopArea.theme.templateFields == StoryPillar.theme.fields.map(\.label))
-        #expect(WorkshopArea.characters.craftFocus == StoryPillar.character.craftFocus)
-        #expect(WorkshopArea.structure.planningReviewInstruction.contains("情节拐点（平衡被打破）清晰"))
-        let reorganize = StoryPillar.theme.reorganizeInstruction(legacyTitles: ["故事前提"])
-        #expect(reorganize.contains("「故事前提」") && reorganize.contains("不新增设定"))
-        // Older types keep their own guidance.
-        #expect(WorkshopArea.world.templateFields.first == "时代与地域背景")
     }
 
     @Test func aTrialMarksTheColumnsItChanged() {

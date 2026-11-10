@@ -93,34 +93,6 @@ enum ScreenplayPrintRenderer {
         var colors: [(range: NSRange, hex: String)] = []
         /// 这段文字在正文里的起点和长度（UTF-16）。续接的人物行不来自正文，为 nil。
         var source: NSRange?
-        /// 双语版里的译文部分，用次要墨色。
-        var secondary: [NSRange] = []
-        /// 译文版里还没有译文、显示原文的段落。只在屏幕上变淡，打印不变。
-        var untranslated = false
-        /// 译文纸面上这一段可以改的译文。
-        var segment: TranslationSegment?
-    }
-
-    /// 译文版与双语版：正文不变，按段落换成或加上译文。
-    struct TranslationLayout {
-        enum Mode: Equatable {
-            /// 只排译文；没有译文的段落排原文。
-            case translated
-            /// 原文下面紧跟译文；人物名排在同一行。
-            case bilingual
-        }
-
-        var mode: Mode
-        var translation: ScreenplayTranslation
-        /// 屏幕上把范围内还没有译文的段落变淡。
-        var parts: Set<ScreenplayTranslationPart> = []
-    }
-
-    /// 译文纸面上一段里可以改的那部分：去掉前面的 `prefix` 和后面的 `suffix`（UTF-16）就是译文。
-    struct TranslationSegment: Equatable {
-        let key: String
-        let prefix: Int
-        let suffix: Int
     }
 
     /// 排版字符串里的位置对应回正文。分页时插进去的续接人物行不在正文里，
@@ -191,12 +163,10 @@ enum ScreenplayPrintRenderer {
         styles: [ScreenplayElementStyleDefinition],
         document: ScreenplayDocumentOptions,
         production: ScreenplayProductionOptions,
-        settings: Settings,
-        translation: TranslationLayout? = nil
+        settings: Settings
     ) -> Data? {
         guard let layout = layout(text: text, assignments: assignments, styles: styles,
-                                  document: document, production: production, settings: settings,
-                                  translation: translation) else { return nil }
+                                  document: document, production: production, settings: settings) else { return nil }
         var contentPages = layout.pages
         // 页范围按输出的内容页计算，标题页只在整份或按场打印时出现。
         if case .pages(let range) = settings.scope {
@@ -250,8 +220,7 @@ enum ScreenplayPrintRenderer {
         styles: [ScreenplayElementStyleDefinition],
         document: ScreenplayDocumentOptions,
         production: ScreenplayProductionOptions,
-        settings: Settings,
-        translation: TranslationLayout? = nil
+        settings: Settings
     ) -> Layout? {
         let defaults = ScreenplayElementStyleDefinition.defaultStyles(for: document.projectFormat ?? .standard)
         let resolvedStyles = styles.isEmpty ? defaults : styles
@@ -264,7 +233,7 @@ enum ScreenplayPrintRenderer {
         }
         let styleByType = styleTable(resolvedStyles)
         let sections = blockSections(paragraphs: paragraphs, text: text, styles: resolvedStyles, fallback: fallback,
-                                     production: production, settings: settings, translation: translation)
+                                     production: production, settings: settings)
         return paginatedLayout(sections: sections, paragraphs: paragraphs, styleByType: styleByType, document: document)
     }
 
@@ -275,8 +244,7 @@ enum ScreenplayPrintRenderer {
         styles resolvedStyles: [ScreenplayElementStyleDefinition],
         fallback: ScreenplayElementStyleDefinition,
         production: ScreenplayProductionOptions,
-        settings: Settings,
-        translation: TranslationLayout?
+        settings: Settings
     ) -> [[Block]] {
         let styleByType = styleTable(resolvedStyles)
         let styleByID = Dictionary(resolvedStyles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -330,9 +298,6 @@ enum ScreenplayPrintRenderer {
             switch paragraph.type {
             case .character, .dualDialogue:
                 cue = ScreenplayCueName.name(from: paragraph.text)
-                if let translation, let name = translatedCueName(paragraph, translation) {
-                    cue = translation.mode == .translated ? name : cue + "  " + name
-                }
             case .dialogue, .parenthetical:
                 break
             default:
@@ -364,11 +329,7 @@ enum ScreenplayPrintRenderer {
                 colors: colors,
                 source: NSRange(location: base, length: (paragraph.text as NSString).length)
             )
-            if let translation {
-                sections[sections.count - 1] += translatedBlocks(block, paragraph: paragraph, layout: translation)
-            } else {
-                sections[sections.count - 1].append(block)
-            }
+            sections[sections.count - 1].append(block)
         }
         return sections
     }
@@ -598,15 +559,11 @@ enum ScreenplayPrintRenderer {
         return table
     }
 
-    /// 打印版里译文的墨色。
-    private static let printSecondaryInk = NSColor(white: 0.36, alpha: 1)
-
     /// Typography is shared with the live editor, with no screen zoom or theme colors.
     private static func attributed(_ block: Block, document: ScreenplayDocumentOptions,
-                                   ink: NSColor = .black, secondaryInk: NSColor = printSecondaryInk,
-                                   dimInk: NSColor? = nil, scale: CGFloat = 1) -> NSAttributedString {
+                                   ink: NSColor = .black, scale: CGFloat = 1) -> NSAttributedString {
         var attributes = ScreenplayElementTypography.attributes(for: block.style, document: document, scale: scale)
-        attributes[.foregroundColor] = block.untranslated ? (dimInk ?? ink) : ink
+        attributes[.foregroundColor] = ink
         attributes[typeKey] = block.type.rawValue
         attributes[cueKey] = block.cue
         attributes[revisionKey] = block.revision
@@ -615,119 +572,7 @@ enum ScreenplayPrintRenderer {
             guard let value = NSColor(studioHex: color.hex) else { continue }
             result.addAttribute(.foregroundColor, value: value, range: color.range)
         }
-        for range in block.secondary where NSMaxRange(range) <= result.length {
-            result.addAttribute(.foregroundColor, value: secondaryInk, range: range)
-        }
         return result
-    }
-
-    // MARK: - 译文
-
-    /// 人物提示的译名，带着译好的扩展，如 “SHEN QINGYAN (V.O.)”。没有译名时为 nil。
-    private static func translatedCueName(_ paragraph: ScreenplayResolvedParagraph,
-                                          _ layout: TranslationLayout) -> String? {
-        guard let key = ScreenplayTranslationKey.key(for: paragraph.type, text: paragraph.text),
-              let name = layout.translation.entries[key], !name.isEmpty else { return nil }
-        let language = layout.translation.language
-        return language.usesScreenplayCapitals ? name.uppercased() : name
-    }
-
-    /// 一段正文在译文版或双语版里排成的块。
-    private static func translatedBlocks(_ block: Block, paragraph: ScreenplayResolvedParagraph,
-                                         layout: TranslationLayout) -> [Block] {
-        let language = layout.translation.language
-        guard let key = ScreenplayTranslationKey.key(for: paragraph.type, text: paragraph.text) else { return [block] }
-        guard let value = layout.translation.entries[key], !value.isEmpty else {
-            var original = block
-            if layout.mode == .translated {
-                // 没有译文的段落（比如只译人物名时的动作）里的人物名也换成译名。
-                let named = ScreenplayTranslationKey.substitutingNames(
-                    in: block.text, names: ScreenplayTranslationKey.names(in: layout.translation), language: language)
-                if named != block.text {
-                    original.text = named
-                    original.colors = []
-                }
-                if let part = ScreenplayTranslationPart.of(paragraph.type), layout.parts.contains(part) {
-                    original.untranslated = true
-                }
-            }
-            return [original]
-        }
-        let isCue = paragraph.type == .character || paragraph.type == .dualDialogue
-        let capitals = block.style.isUppercase || (language.usesScreenplayCapitals
-            && (isCue || paragraph.type == .sceneHeading || paragraph.type == .transition))
-        var suffix = ""
-        if isCue {
-            let original = ScreenplayTranslationKey.cue(paragraph.text).suffix
-            let translated = ScreenplayTranslationKey.cueSuffix(original, language: language)
-            if !translated.isEmpty { suffix = " " + (capitals ? translated.uppercased() : translated) }
-        }
-        let shown = (capitals ? value.uppercased() : value) + suffix
-        let shownLength = (shown as NSString).length
-        let suffixLength = (suffix as NSString).length
-        switch layout.mode {
-        case .translated:
-            var copy = block
-            copy.text = shown
-            copy.colors = []
-            copy.segment = TranslationSegment(key: key, prefix: 0, suffix: suffixLength)
-            return [copy]
-        case .bilingual:
-            if isCue {
-                // 人物名和译名排在同一行：沈清晏  SHEN QINGYAN
-                var copy = block
-                let prefix = (block.text as NSString).length + 2
-                copy.text = block.text + "  " + shown
-                copy.secondary = [NSRange(location: prefix, length: shownLength)]
-                copy.segment = TranslationSegment(key: key, prefix: prefix, suffix: suffixLength)
-                return [copy]
-            }
-            // 译文紧跟原文，同一种缩进，字小一号、颜色淡一些；一对之后才空行。
-            var original = block
-            original.style.spacingAfter = 0
-            var second = block
-            second.text = shown
-            second.colors = []
-            second.revision = ""
-            second.source = nil
-            second.style.spacingBefore = 1
-            second.style.fontSize = max(8, block.style.fontSize - 1)
-            second.secondary = [NSRange(location: 0, length: shownLength)]
-            second.segment = TranslationSegment(key: key, prefix: 0, suffix: suffixLength)
-            return [original, second]
-        }
-    }
-
-    /// 译文纸面：和打印版同一套块，不分页。返回的段落与 `segments` 一一对应，
-    /// 每一段是一行（一个换行符结尾），不能改的段落为 nil。
-    static func translationPreview(
-        text: String,
-        assignments: [ScreenplayParagraphElementAssignment],
-        styles: [ScreenplayElementStyleDefinition],
-        document: ScreenplayDocumentOptions,
-        layout: TranslationLayout,
-        ink: NSColor,
-        scale: CGFloat = 1
-    ) -> (text: NSAttributedString, segments: [TranslationSegment?]) {
-        let defaults = ScreenplayElementStyleDefinition.defaultStyles(for: document.projectFormat ?? .standard)
-        let resolved = styles.isEmpty ? defaults : styles
-        guard let fallback = resolved.first ?? defaults.first else { return (NSAttributedString(), []) }
-        let paragraphs = ScreenplayElementResolver.paragraphs(in: text, assignments: assignments, styles: resolved)
-        let sections = blockSections(paragraphs: paragraphs, text: text, styles: resolved, fallback: fallback,
-                                     production: .standard, settings: Settings(), translation: layout)
-        let result = NSMutableAttributedString()
-        var segments: [TranslationSegment?] = []
-        for (index, section) in sections.enumerated() {
-            for (offset, var block) in section.enumerated() {
-                // 分页处在屏幕上留出一段空白。
-                if index > 0, offset == 0 { block.style.spacingBefore = max(block.style.spacingBefore, 36) }
-                result.append(attributed(block, document: document, ink: ink,
-                                         secondaryInk: ink.withAlphaComponent(0.62),
-                                         dimInk: ink.withAlphaComponent(0.34), scale: scale))
-                segments.append(block.segment)
-            }
-        }
-        return (result, segments)
     }
 
     // MARK: - 征稿版
@@ -754,7 +599,7 @@ enum ScreenplayPrintRenderer {
         guard let fallback = resolved.first ?? defaults.first else { return [] }
         let paragraphs = ScreenplayElementResolver.paragraphs(in: text, assignments: assignments, styles: resolved)
         return blockSections(paragraphs: paragraphs, text: text, styles: resolved, fallback: fallback,
-                             production: production, settings: Settings(), translation: nil)
+                             production: production, settings: Settings())
             .filter { !$0.isEmpty }
             .map { $0.map { ExportParagraph(type: $0.type, text: $0.text, style: $0.style) } }
     }

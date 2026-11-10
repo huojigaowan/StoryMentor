@@ -1017,7 +1017,7 @@ struct LibraryTextEditor: NSViewRepresentable {
         private var updateTask: Task<Void, Never>?
         private var updateGeneration = 0
         private var isClosed = false
-        private var isAITransaction = false
+        private var isReplacing = false
         private var adoptingSheetID: UUID?
         private var archivedConflictHashes: [UUID: String] = [:]
         /// Counts edits to the characters; publishing reads the text only
@@ -1113,17 +1113,17 @@ struct LibraryTextEditor: NSViewRepresentable {
             session.sheetStart = { [weak self] sheetID in self?.start(of: sheetID) }
             session.sheetLocator = { [weak self] location in self?.sheet(at: location) }
             session.adoptHandler = { [weak self] in self?.adoptPending() }
-            session.aiCaptureHandler = { [weak self] in
+            session.captureHandler = { [weak self] in
                 guard let self else { throw WorkbenchError.message("原来的编辑器已关闭。") }
-                return try self.captureAIContext()
+                return try self.captureEditContext()
             }
-            session.aiCommitHandler = { [weak self] transaction in
+            session.commitHandler = { [weak self] transaction in
                 guard let self else { throw WorkbenchError.message("原来的编辑器已关闭。") }
-                return try self.applyAIReplacement(transaction)
+                return try self.applyReplacement(transaction)
             }
             session.historyCommitHandler = { [weak self] transaction in
                 guard let self else { throw WorkbenchError.message("原来的编辑器已关闭。") }
-                return try self.applyAIReplacement(LibraryAIEditorCommit(snapshot: transaction.snapshot,
+                return try self.applyReplacement(LibraryEditorCommit(snapshot: transaction.snapshot,
                     range: transaction.range, replacement: transaction.replacement, persist: transaction.persist),
                     preservingObjects: false, actionName: "恢复正文版本")
             }
@@ -1186,8 +1186,8 @@ struct LibraryTextEditor: NSViewRepresentable {
                 session.sheetStart = nil
                 session.sheetLocator = nil
                 session.adoptHandler = nil
-                session.aiCaptureHandler = nil
-                session.aiCommitHandler = nil
+                session.captureHandler = nil
+                session.commitHandler = nil
                 session.historyCommitHandler = nil
             }
             textView?.textLayoutManager?.renderingAttributesValidator = nil
@@ -1517,10 +1517,10 @@ struct LibraryTextEditor: NSViewRepresentable {
             return parent.attachments.importItems(pasteboard, sheet.id)
         }
 
-        // MARK: AI edits through the live Markdown storage
+        // MARK: Replacements through the live Markdown storage
 
-        func captureAIContext() throws -> LibraryAIEditorSnapshot {
-            guard !isClosed, !isAITransaction, let textView,
+        func captureEditContext() throws -> LibraryEditorSnapshot {
+            guard !isClosed, !isReplacing, let textView,
                   parent.session.textView === textView, textView.isEditable,
                   !textView.hasMarkedText() else {
                 throw WorkbenchError.message("请先完成中文组字，并打开可编辑的文稿再试。")
@@ -1543,13 +1543,13 @@ struct LibraryTextEditor: NSViewRepresentable {
             let range = ranges[index]
             let text = LibraryTextEditor.snapshot(storage.mutableString, range: range)
             let local = CreativeTextRange(NSRange(location: selection.location - range.location, length: selection.length))
-            try LibraryAIObjectPolicy.validateRange(local.nsRange, in: text as NSString)
-            return LibraryAIEditorSnapshot(sheetID: sheetIDs[index], text: text, selection: local)
+            try LibraryObjectPolicy.validateRange(local.nsRange, in: text as NSString)
+            return LibraryEditorSnapshot(sheetID: sheetIDs[index], text: text, selection: local)
         }
 
-        func applyAIReplacement(_ transaction: LibraryAIEditorCommit, preservingObjects: Bool = true,
+        func applyReplacement(_ transaction: LibraryEditorCommit, preservingObjects: Bool = true,
                                 actionName: String = "留下小说试稿") throws -> String {
-            let current = try captureAIContext()
+            let current = try captureEditContext()
             let snapshot = transaction.snapshot
             guard current.sheetID == snapshot.sheetID,
                   current.contentHash == snapshot.contentHash,
@@ -1557,10 +1557,10 @@ struct LibraryTextEditor: NSViewRepresentable {
                 throw WorkbenchError.message("这篇文稿已修改或已切换，请按当前正文重新试写；旧试稿仍保留。")
             }
             if preservingObjects {
-                try LibraryAIObjectPolicy.validate(text: current.text, range: transaction.range,
+                try LibraryObjectPolicy.validate(text: current.text, range: transaction.range,
                                                    replacement: transaction.replacement)
             } else {
-                try LibraryAIObjectPolicy.validateRange(transaction.range.nsRange, in: current.text as NSString)
+                try LibraryObjectPolicy.validateRange(transaction.range.nsRange, in: current.text as NSString)
                 guard !transaction.replacement.contains(MarkdownXL.sheetBreak) else {
                     throw WorkbenchError.message("历史文字包含文稿分隔符，不能覆盖当前文稿。")
                 }
@@ -1582,7 +1582,7 @@ struct LibraryTextEditor: NSViewRepresentable {
             publishTask?.cancel()
             publishTask = nil
             textView.breakUndoCoalescing()
-            isAITransaction = true
+            isReplacing = true
             textView.isReplacingObject = true
             undoManager.disableUndoRegistration()
             var didReplace = false
@@ -1610,11 +1610,11 @@ struct LibraryTextEditor: NSViewRepresentable {
                 try transaction.persist(snapshot.sheetID, after)
                 undoManager.enableUndoRegistration()
                 textView.isReplacingObject = false
-                isAITransaction = false
+                isReplacing = false
                 textView.breakUndoCoalescing()
                 undoManager.beginUndoGrouping()
                 undoManager.registerUndo(withTarget: self) { target in
-                    target.undoAIReplacement(sheetID: snapshot.sheetID,
+                    target.undoReplacement(sheetID: snapshot.sheetID,
                         range: NSRange(location: transaction.range.location, length: transaction.replacement.utf16.count),
                         replacing: after, with: selected, selection: originalSelection, actionName: actionName)
                 }
@@ -1636,7 +1636,7 @@ struct LibraryTextEditor: NSViewRepresentable {
                 }
                 undoManager.enableUndoRegistration()
                 textView.isReplacingObject = false
-                isAITransaction = false
+                isReplacing = false
                 textView.breakUndoCoalescing()
                 // A concurrent peer publication stays authoritative. On an
                 // ordinary save failure this is a no-op and the typed text stays.
@@ -1645,9 +1645,9 @@ struct LibraryTextEditor: NSViewRepresentable {
             }
         }
 
-        private func undoAIReplacement(sheetID: UUID, range: NSRange, replacing expected: String,
+        private func undoReplacement(sheetID: UUID, range: NSRange, replacing expected: String,
                                         with original: String, selection: NSRange, actionName: String = "留下小说试稿") {
-            guard !isClosed, !isAITransaction, let textView, let storage = textView.textStorage,
+            guard !isClosed, !isReplacing, let textView, let storage = textView.textStorage,
                   !textView.hasMarkedText(), let index = sheetIDs.firstIndex(of: sheetID) else { return }
             if let pending = parent.sync.latest(for: sheetID), pending.origin != id,
                pending.serial > appliedSerial(of: sheetID),
@@ -1672,13 +1672,13 @@ struct LibraryTextEditor: NSViewRepresentable {
             let removed = storage.mutableString.substring(with: absolute)
             let restored = (expected as NSString).replacingCharacters(in: range, with: original)
             textView.breakUndoCoalescing()
-            isAITransaction = true
+            isReplacing = true
             textView.isReplacingObject = true
             undoManager.disableUndoRegistration()
             guard textView.shouldChangeText(in: absolute, replacementString: original) else {
                 undoManager.enableUndoRegistration()
                 textView.isReplacingObject = false
-                isAITransaction = false
+                isReplacing = false
                 return
             }
             storage.replaceCharacters(in: absolute, with: original)
@@ -1688,12 +1688,12 @@ struct LibraryTextEditor: NSViewRepresentable {
                 length: min(selection.length, storage.length - location)))
             undoManager.enableUndoRegistration()
             textView.isReplacingObject = false
-            isAITransaction = false
+            isReplacing = false
             // Both directions use the same guarded transaction. Mixing a
-            // manual AI undo with NSTextView's NSUndoTyping redo can retain the
+            // manual replacement undo with NSTextView's NSUndoTyping redo can retain the
             // longer pre-undo range and crash after restoring a shorter text.
             undoManager.registerUndo(withTarget: self) { target in
-                target.undoAIReplacement(sheetID: sheetID,
+                target.undoReplacement(sheetID: sheetID,
                     range: NSRange(location: range.location, length: original.utf16.count),
                     replacing: restored, with: removed, selection: previousSelection, actionName: actionName)
             }
@@ -1708,7 +1708,7 @@ struct LibraryTextEditor: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, shouldChangeTextInRanges affectedRanges: [NSValue],
                       replacementStrings: [String]?) -> Bool {
-            if !isAITransaction, undoManager.isUndoing || undoManager.isRedoing,
+            if !isReplacing, undoManager.isUndoing || undoManager.isRedoing,
                sheetIDs.contains(where: { sheetID in
                    guard let change = parent.sync.latest(for: sheetID) else { return false }
                    return change.origin != id && change.serial > appliedSerial(of: sheetID)
@@ -1807,7 +1807,7 @@ struct LibraryTextEditor: NSViewRepresentable {
         }
 
         private func schedulePublish() {
-            guard !isAITransaction else { return }
+            guard !isReplacing else { return }
             publishTask?.cancel()
             if publishDeadlineTask == nil {
                 let deadline = maximumPublishDelay
@@ -1833,7 +1833,7 @@ struct LibraryTextEditor: NSViewRepresentable {
 
         /// Writes each sheet that changed to the model and to the other editors.
         func publishNow(force: Bool = false) {
-            guard !isAITransaction else { return }
+            guard !isReplacing else { return }
             publishTask?.cancel()
             publishTask = nil
             if adoptingSheetID == nil {
@@ -1946,7 +1946,7 @@ struct LibraryTextEditor: NSViewRepresentable {
 
         /// What was pushed for these sheets and not taken yet, taken now.
         func adoptPending() {
-            guard !isAITransaction else { return }
+            guard !isReplacing else { return }
             for sheetID in sheetIDs {
                 guard let change = parent.sync.latest(for: sheetID), change.origin != id,
                       change.serial > appliedSerial(of: sheetID) else { continue }
@@ -1957,7 +1957,7 @@ struct LibraryTextEditor: NSViewRepresentable {
         /// Another editor wrote one of these sheets: take its text, keep the
         /// caret near where it was.
         func adopt(_ change: LibraryEditorSync.Change, sheet sheetID: UUID) {
-            guard !isAITransaction, let textView, let storage = textView.textStorage, !textView.hasMarkedText(),
+            guard !isReplacing, let textView, let storage = textView.textStorage, !textView.hasMarkedText(),
                   let index = sheetIDs.firstIndex(of: sheetID) else { return }
             let ranges = segmentRanges(in: textView.string as NSString)
             guard ranges.count == sheetIDs.count else { return }

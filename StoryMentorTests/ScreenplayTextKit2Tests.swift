@@ -118,90 +118,6 @@ struct ScreenplayTextKit2Tests {
         #expect(view.textLayoutManager != nil)
     }
 
-    @Test func creativeReplacementIsOneUndoableActionWithoutASelectionLengthLimit() throws {
-        let original = String(repeating: "这是整集原稿。", count: 2_000)
-        let fixture = TextKit2EditorFixture(text: original)
-        defer { fixture.coordinator.cancelDeferredWork() }
-        let view = fixture.view
-        let range = NSRange(location: 0, length: original.utf16.count)
-        #expect(range.length > 12_000)
-        view.setSelectedRange(range)
-        let undo = fixture.coordinator.screenplayUndoManager
-        undo.groupsByEvent = false
-        try fixture.controller.applyCreativeReplacementTransaction(baseline: original, range: range,
-            replacement: "!她终于决定留下。", actionName: "采用试稿") {
-            #expect(view.string == "!她终于决定留下。")
-            #expect(!undo.canUndo)
-        }
-        #expect(view.string == "!她终于决定留下。")
-        #expect(fixture.state.text == view.string)
-        #expect(undo.undoActionName == "采用试稿")
-        undo.undo()
-        #expect(view.string.utf16.elementsEqual(original.utf16))
-        #expect(view.selectedRange() == range)
-        undo.redo()
-        #expect(view.string == "!她终于决定留下。")
-        #expect(view.textLayoutManager != nil)
-    }
-
-    @Test func failedCreativeCommitRestoresTheBufferAndPreservesOlderUndoAndRedo() throws {
-        let fixture = TextKit2EditorFixture(text: "原稿")
-        defer { fixture.coordinator.cancelDeferredWork() }
-        let view = fixture.view
-        let undo = fixture.coordinator.screenplayUndoManager
-        undo.groupsByEvent = false
-        for (text, name) in [("用户第一笔", "第一笔"), ("用户第二笔", "第二笔")] {
-            let before = view.string
-            try fixture.controller.applyCreativeReplacementTransaction(baseline: before,
-                range: NSRange(location: 0, length: before.utf16.count), replacement: text, actionName: name) {}
-        }
-        undo.undo()
-        #expect(view.string == "用户第一笔")
-        #expect(undo.canUndo && undo.canRedo)
-        let undoName = undo.undoActionName
-        let redoName = undo.redoActionName
-        view.setSelectedRange(NSRange(location: 2, length: 0))
-        let before = NSAttributedString(attributedString: try #require(view.textStorage))
-        #expect(throws: WorkbenchError.self) {
-            try fixture.controller.applyCreativeReplacementTransaction(baseline: before.string,
-                range: NSRange(location: 0, length: before.length), replacement: "未写盘的候选", actionName: "失败稿") {
-                #expect(view.string == "未写盘的候选")
-                throw WorkbenchError.message("模拟持久化失败")
-            }
-        }
-        #expect(view.textStorage?.isEqual(to: before) == true)
-        #expect(view.selectedRange() == NSRange(location: 2, length: 0))
-        #expect(fixture.state.text == "用户第一笔")
-        #expect(undo.undoActionName == undoName)
-        #expect(undo.redoActionName == redoName)
-        undo.redo()
-        #expect(view.string == "用户第二笔")
-        undo.undo()
-        #expect(view.string == "用户第一笔")
-        undo.undo()
-        #expect(view.string == "原稿")
-        #expect(view.textLayoutManager != nil)
-    }
-
-    @Test func creativeReplacementRejectsChangedCodeUnitsAndInvalidBoundaries() throws {
-        let fixture = TextKit2EditorFixture(text: "é😀")
-        defer { fixture.coordinator.cancelDeferredWork() }
-        let original = fixture.view.string
-        let equivalentButDifferentUnits = "e\u{301}😀"
-        #expect(original == equivalentButDifferentUnits)
-        #expect(throws: (any Error).self) {
-            try fixture.controller.applyCreativeReplacement(baseline: equivalentButDifferentUnits,
-                range: NSRange(location: 0, length: equivalentButDifferentUnits.utf16.count), replacement: "旧候选", actionName: "采用试稿")
-        }
-        for range in [NSRange(location: 2, length: 1), NSRange(location: NSNotFound, length: 0), NSRange(location: 1, length: Int.max)] {
-            #expect(throws: (any Error).self) {
-                try fixture.controller.applyCreativeReplacement(baseline: original, range: range,
-                    replacement: "错误范围", actionName: "采用试稿")
-            }
-        }
-        #expect(fixture.view.string.utf16.elementsEqual(original.utf16))
-    }
-
     @Test func markedTextRemainsOwnedByTheInputMethod() throws {
         let fixture = TextKit2EditorFixture(text: "他说：")
         defer { fixture.coordinator.cancelDeferredWork() }
@@ -211,10 +127,6 @@ struct ScreenplayTextKit2Tests {
             replacementRange: NSRange(location: NSNotFound, length: 0))
         #expect(view.hasMarkedText())
         let composing = view.string
-        #expect(throws: (any Error).self) {
-            try fixture.controller.applyCreativeReplacement(baseline: composing,
-                range: NSRange(location: 0, length: composing.utf16.count), replacement: "覆盖输入", actionName: "采用试稿")
-        }
         #expect(view.string == composing)
         #expect(view.hasMarkedText())
         view.ghostSuffix = "不会被采用"

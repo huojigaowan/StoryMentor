@@ -18,12 +18,6 @@ nonisolated enum WorkshopGlobalPolicy {
         }
     }
 
-    static func requireRevisionMutable(_ card: WorkshopCard) throws {
-        guard !isFinalized(card) else {
-            throw WorkbenchError.message("修订批次不能替换已定案的全局前提：\(card.title)。后续创作须遵守，请调整下游方案。")
-        }
-    }
-
     /// A new global decision may only depend on other finalized global
     /// decisions. Existing historical cards are intentionally left untouched.
     static func validateBasisForNewLock(_ card: WorkshopCard, in document: StoryWorkshop) throws {

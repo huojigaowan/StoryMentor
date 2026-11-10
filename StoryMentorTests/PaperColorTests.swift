@@ -189,19 +189,4 @@ struct PaperColorTests {
         let sheetInk = try #require(sheet.textStorage?.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? NSColor)
         #expect(close(sheetInk, .black), "the sheet took \(sheetInk)")
     }
-
-    /// 并排 can leave a 资料 entry in focus while the paper colour is picked;
-    /// that entry must not take the colour either.
-    @Test func aMaterialEntryNeverTakesAPickedColour() throws {
-        let view = MaterialPaperTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
-        view.isRichText = false
-        view.string = "顾府：规矩大，晨昏定省。"
-        view.textColor = .black
-        view.setSelectedRange(NSRange(location: 0, length: 2))
-        let well = NSColorWell(frame: .zero)
-        well.color = .systemRed
-        view.changeColor(well)
-        let ink = try #require(view.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
-        #expect(close(ink, .black), "the entry took \(ink)")
-    }
 }

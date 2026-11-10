@@ -3,12 +3,12 @@ import SwiftUI
 
 /// The tabs of 设置, remembered between openings.
 enum StudioSettingsTab: String {
-    case general, appearance, markup, styles, model, backup, usage
+    case general, appearance, markup, styles, backup
 
     static let storageKey = "storymentor.settings.tab"
 }
 
-/// 设置: 外观, iCloud 备份, 模型连接, AI 用量.
+/// 设置: 外观, iCloud 备份.
 struct StudioSettingsView: View {
     @AppStorage(StudioSettingsTab.storageKey) private var tabRaw = StudioSettingsTab.appearance.rawValue
 
@@ -20,12 +20,6 @@ struct StudioSettingsView: View {
             }
             Tab("iCloud 备份", systemImage: "icloud", value: StudioSettingsTab.backup) {
                 ICloudBackupSettings()
-            }
-            Tab("模型连接", systemImage: "network", value: StudioSettingsTab.model) {
-                AISettingsView()
-            }
-            Tab("AI 用量", systemImage: "chart.bar.xaxis", value: StudioSettingsTab.usage) {
-                AIUsageSettings()
             }
         }
     }

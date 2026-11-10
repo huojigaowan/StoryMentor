@@ -37,7 +37,7 @@ struct ScreenplayBeatEditor: View {
                 .frame(width: 190)
             }
             .disabled(!scheduled)
-            Text("写第 \(max(1, episode)) 集时，这张卡片会按它在大纲上的位置交给 AI；没排进大纲的卡片不会。")
+            Text("排进第 \(max(1, episode)) 集的大纲，正文页的节拍条上会按页码列出这张卡片。")
                 .interfaceFont(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()

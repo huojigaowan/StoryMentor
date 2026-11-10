@@ -795,6 +795,5 @@ nonisolated enum SeriesStoryPlanStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try store.write(String(decoding: encoder.encode(plan), as: UTF8.self), to: path)
-        CreativeReferenceChanges.post(store: store)
     }
 }

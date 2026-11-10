@@ -123,13 +123,6 @@ nonisolated final class ScreenplayPageTextContainer: NSTextContainer {
     }
 }
 
-/// Where a proposal buffer differs from the formal excerpt it would replace.
-struct ScreenplayProposalMarks: Equatable {
-    var window: NSRange
-    var changed: [NSRange]
-    var deletions: [Int]
-}
-
 final class ScreenplayPaperTextView: NSTextView {
     /// 结构线开关，由编辑器同步；画在页边，不影响排版。
     var showsStructureLines = false
@@ -206,10 +199,6 @@ final class ScreenplayPaperTextView: NSTextView {
     var focusDidLeave: (() -> Void)?
     /// The input method started or changed a composition.
     var markedTextDidChange: (() -> Void)?
-    /// Present only on a proposal buffer. Drawn behind the text, in the margin.
-    var proposalMarks: ScreenplayProposalMarks? {
-        didSet { if oldValue != proposalMarks { needsDisplay = true } }
-    }
     /// Product default: browse and edit as one scrolling column. Pagination is
     /// for export, not for laying out a 60k-character episode on screen.
     var usesContinuousScroll = true {
@@ -456,10 +445,8 @@ final class ScreenplayPaperTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         if usesContinuousScroll {
             drawContinuousPaper(in: rect)
-            drawProposalMarks(in: rect)
             return
         }
-        defer { drawProposalMarks(in: rect) }
         ScreenplayEditorPalette.workspaceNSColor.setFill()
         rect.fill()
         let width = geometry.width * zoomScale
@@ -483,79 +470,6 @@ final class ScreenplayPaperTextView: NSTextView {
             NSBezierPath(rect: paper.insetBy(dx: 0.25, dy: 0.25)).stroke()
             let label = productionOptions.lockedPages.isEmpty ? String(page + documentOptions.firstPageNumber) : labels[page]
             drawPageFurniture(paper: paper, page: page, label: label)
-        }
-    }
-
-    /// A soft band behind the trial window, a margin rule beside every changed
-    /// line, a tick where lines were removed, and a "试稿" label at the top.
-    private func drawProposalMarks(in dirtyRect: NSRect) {
-        guard let marks = proposalMarks, textLayoutManager != nil else { return }
-        let origin = textContainerOrigin
-        let width = geometry.width * zoomScale
-        let paperLeft = (bounds.width - width) / 2
-        let containerRect = dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -8, dy: -40)
-        let visible = ScreenplayTextLayoutGeometry.visibleCharacterRange(in: self, containerRect: containerRect)
-        let accent = NSColor.controlAccentColor
-        func lineRects(_ range: NSRange) -> [NSRect] {
-            let shown = NSIntersectionRange(range, NSRange(location: visible.location, length: visible.length + 1))
-            guard shown.length > 0 || (range.length == 0 && NSLocationInRange(range.location, NSRange(location: visible.location, length: visible.length + 1))) else { return [] }
-            if range.length == 0 {
-                return ScreenplayTextLayoutGeometry.caretRect(atUTF16: range.location, in: self)
-                    .map { [$0.offsetBy(dx: origin.x, dy: origin.y)] } ?? []
-            }
-            return ScreenplayTextLayoutGeometry.lines(for: shown, in: self).map { $0.rect.offsetBy(dx: origin.x, dy: origin.y) }
-        }
-        let bandX = paperLeft + 0.55 * 72 * zoomScale
-        let bandWidth = width - 1.1 * 72 * zoomScale
-        // The band comes from the window's true first and last lines, so every
-        // partial redraw paints the same rectangle.
-        let length = string.utf16.count
-        let firstLine = marks.window.location >= length
-            ? ScreenplayTextLayoutGeometry.caretRect(atUTF16: length, in: self)
-            : ScreenplayTextLayoutGeometry.line(atUTF16: marks.window.location, in: self)?.rect
-        let lastLine = marks.window.length == 0 || NSMaxRange(marks.window) > length
-            ? firstLine
-            : ScreenplayTextLayoutGeometry.line(atUTF16: NSMaxRange(marks.window) - 1, in: self)?.rect
-        if let first = firstLine?.offsetBy(dx: origin.x, dy: origin.y),
-           let last = lastLine?.offsetBy(dx: origin.x, dy: origin.y),
-           first.minY <= dirtyRect.maxY + 40, last.maxY >= dirtyRect.minY - 40 {
-            let top = first.minY, bottom = max(first.maxY, last.maxY)
-            let band = NSRect(x: bandX, y: top - 3 * zoomScale, width: bandWidth, height: bottom - top + 6 * zoomScale)
-            if band.intersects(dirtyRect) {
-                accent.withAlphaComponent(0.06).setFill()
-                NSBezierPath(roundedRect: band, xRadius: 6 * zoomScale, yRadius: 6 * zoomScale).fill()
-                accent.withAlphaComponent(0.28).setStroke()
-                let outline = NSBezierPath(roundedRect: band, xRadius: 6 * zoomScale, yRadius: 6 * zoomScale)
-                outline.lineWidth = 1
-                outline.setLineDash([4 * zoomScale, 3 * zoomScale], count: 2, phase: 0)
-                outline.stroke()
-            }
-            do {
-                let label = "试稿" as NSString
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 10 * zoomScale, weight: .semibold),
-                    .foregroundColor: accent.withAlphaComponent(0.85)
-                ]
-                label.draw(at: NSPoint(x: bandX - label.size(withAttributes: attributes).width - 8 * zoomScale, y: top), withAttributes: attributes)
-            }
-        }
-        accent.withAlphaComponent(0.85).setFill()
-        for range in marks.changed {
-            for line in lineRects(range) where line.intersects(dirtyRect.insetBy(dx: 0, dy: -4)) {
-                NSRect(x: bandX + 3 * zoomScale, y: line.minY, width: 3 * zoomScale, height: line.height).fill()
-            }
-        }
-        NSColor.systemRed.withAlphaComponent(0.75).setFill()
-        for location in marks.deletions {
-            for line in lineRects(NSRange(location: location, length: 0)) where line.intersects(dirtyRect.insetBy(dx: 0, dy: -6)) {
-                let tick = NSBezierPath()
-                let y = line.minY
-                tick.move(to: NSPoint(x: bandX + 1 * zoomScale, y: y - 3 * zoomScale))
-                tick.line(to: NSPoint(x: bandX + 9 * zoomScale, y: y))
-                tick.line(to: NSPoint(x: bandX + 1 * zoomScale, y: y + 3 * zoomScale))
-                tick.close()
-                tick.fill()
-            }
         }
     }
 

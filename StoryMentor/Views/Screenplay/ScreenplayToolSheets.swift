@@ -18,7 +18,6 @@ enum ScreenplayCommand: Hashable, Identifiable {
     case spelling
     case targetLength
     case nameDatabase
-    case englishNameDatabase
     case macros
     case nonSpeaking
     case documentLabel
@@ -70,8 +69,6 @@ enum ScreenplayColorChoice {
 struct ScreenplayToolContext {
     let session: ScreenplayStudioSession
     let controller: FountainEditorController
-    /// 当前这一集的译文；英文人名库读写其中的全剧译名。
-    var translation: ScreenplayTranslationModel?
 
     var text: String { controller.flushEditing() ?? session.text }
     var styles: [ScreenplayElementStyleDefinition] { session.workspace.elementStyles }
@@ -129,7 +126,6 @@ struct ScreenplayToolHost: View {
         case .spelling: ScreenplaySpellingSheet(context: context, dismiss: dismiss)
         case .targetLength: ScreenplayTargetLengthSheet(context: context, dismiss: dismiss)
         case .nameDatabase: ScreenplayNameDatabaseSheet(context: context, dismiss: dismiss)
-        case .englishNameDatabase: ScreenplayEnglishNameSheet(context: context, dismiss: dismiss)
         case .macros: ScreenplayMacroSheet(context: context, dismiss: dismiss)
         case .nonSpeaking: ScreenplayNonSpeakingSheet(context: context, dismiss: dismiss)
         case .documentLabel: ScreenplayDocumentLabelSheet(context: context, dismiss: dismiss)

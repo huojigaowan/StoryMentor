@@ -3,33 +3,37 @@ import SwiftData
 import SwiftUI
 
 enum ScreenplayPlanningMode: String, CaseIterable, Identifiable {
-    /// 正文 与 阴阳八卦。完全以八卦作为主故事设计功能区域。
-    case script = "剧本", bagua = "阴阳八卦"
+    /// The beat board and outline have their own page (`plan`), as in Final
+    /// Draft. The stored values predate the names.
+    case script = "剧本", plan = "节拍规划"
     var id: String { rawValue }
     var displayTitle: String {
         switch self {
         case .script: "正文"
-        case .bagua: "故事"
+        case .plan: "节拍板"
         }
     }
     var symbol: String {
         switch self {
         case .script: "doc.text"
-        case .bagua: "point.topleft.down.to.point.bottomright.curvepath"
+        case .plan: "rectangle.3.group"
         }
     }
-    /// The script stays mounted but hidden on the bagua view.
+    /// The script stays mounted but hidden on these pages.
     var hidesScript: Bool { self != .script }
 
-    /// The page a saved value opens.
+    /// The page a saved value opens. The 资料 page (stored as 节拍板) and the
+    /// 故事 page (stored as 阴阳八卦) are gone; a choice saved on either opens
+    /// the 节拍板.
     static func stored(_ raw: String) -> Self {
-        if raw == legacyMaterialPage || raw == "节拍规划" || raw == "节拍板" || raw == "并排" {
-            return .bagua
-        }
+        if raw == "并排" { return .script }
+        if raw == legacyStoryPage || raw == legacyMaterialPage { return .plan }
         return Self(rawValue: raw) ?? .script
     }
 
-    /// What the 资料 page was saved as.
+    /// What the removed 故事 page was saved as.
+    static let legacyStoryPage = "阴阳八卦"
+    /// What the removed 资料 page was saved as.
     static let legacyMaterialPage = "节拍板"
 
     /// Where the page is saved.
@@ -139,10 +143,15 @@ struct ScreenplayPlanningWorkspace<Editor: View, SecondPane: View>: View {
         return nil
     }
 
-    /// Delete acts on what the 节拍板 shows as picked: a card (资料 cards
-    /// too), a link, or a 整理 suggestion in the 资料 panel. A pick left over
-    /// from another page is never deleted from here.
-    private var beatDeleteArmed: Bool { false }
+    /// Delete acts on what the 节拍板 shows as picked: a card or a link. A
+    /// pick left over from another page is never deleted from here.
+    private var beatDeleteArmed: Bool {
+        guard boardCommandController != nil else { return false }
+        switch mode {
+        case .plan: return controller.selectedBeatID != nil || controller.selectedConnectionID != nil
+        case .script: return false
+        }
+    }
 
     /// 分屏：两栏一样大小起步，中间一条细线，拖动调整，双击回到各占一半。
     private var splitColumns: some View {
@@ -195,14 +204,20 @@ struct ScreenplayPlanningWorkspace<Editor: View, SecondPane: View>: View {
                 }
             }
 
-            if mode == .bagua {
+            if mode.hidesScript {
                 VStack(spacing: 0) {
                     if toolbarTopInset > 0 {
                         Color(nsColor: .windowBackgroundColor)
                             .frame(height: toolbarTopInset)
                         ScreenplayPlanningPalette.separator.frame(height: 1)
                     }
-                    StoryJourneyWorkspace(controller: controller)
+                    // The board comes after the outline so a card lifted from it
+                    // is drawn over the outline while it is dragged up there.
+                    if !outlineHidden {
+                        ScreenplayEpisodeTimeline(controller: controller) { outlineHidden = true }
+                        ScreenplayPlanningPalette.separator.frame(height: 1)
+                    }
+                    ScreenplayBeatBoard(controller: controller)
                 }
                 .background(WindowToolbarTopInsetTracker { inset in
                     if abs(toolbarTopInset - inset) > 0.5 {
@@ -215,7 +230,7 @@ struct ScreenplayPlanningWorkspace<Editor: View, SecondPane: View>: View {
     }
 
     var body: some View {
-        // Keep TextKit mounted on the 资料 and 节拍板 pages so page slices and
+        // Keep TextKit mounted on the 节拍板 page so page slices and
         // flushes still target the live editor. Script body is edited only there.
         HStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -232,13 +247,6 @@ struct ScreenplayPlanningWorkspace<Editor: View, SecondPane: View>: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if mode == .script, controller.materialPanel == .glance {
-                Divider()
-                ScreenplayMaterialPanel(controller: controller)
-                    .frame(width: 440)
-                    .frame(maxHeight: .infinity)
-                    .background(Color(nsColor: .windowBackgroundColor))
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .coordinateSpace(.named("screenplay-planning"))
@@ -246,13 +254,13 @@ struct ScreenplayPlanningWorkspace<Editor: View, SecondPane: View>: View {
             ScreenplayBeatEditor(controller: controller, beat: beat)
         }
         .task {
-            // 旧版“并排”页的存值迁移为正文页的垂直分屏；资料页并进了节拍板。
+            // 旧版“并排”页的存值迁移为正文页的垂直分屏；去掉了的故事页、资料页回到节拍板。
             if modeRaw == "并排" {
                 modeRaw = ScreenplayPlanningMode.script.rawValue
                 splitAxisRaw = ScreenplaySplitAxis.vertical.rawValue
             }
-            if modeRaw == ScreenplayPlanningMode.legacyMaterialPage || modeRaw == "节拍规划" {
-                modeRaw = ScreenplayPlanningMode.bagua.rawValue
+            if modeRaw == ScreenplayPlanningMode.legacyStoryPage || modeRaw == ScreenplayPlanningMode.legacyMaterialPage {
+                modeRaw = ScreenplayPlanningMode.plan.rawValue
             }
             controller.workshop = workshop
             controller.retireLocks()
@@ -286,7 +294,8 @@ struct ScreenplayPlanningWorkspace<Editor: View, SecondPane: View>: View {
             overview: overview,
             setOverview: { overviewRaw = $0.rawValue },
             newBeat: {
-                modeRaw = ScreenplayPlanningMode.bagua.rawValue
+                modeRaw = ScreenplayPlanningMode.plan.rawValue
+                controller.addBeat()
             },
             outlineHidden: outlineHidden,
             setOutlineHidden: { outlineHidden = $0 }) : nil)
@@ -309,11 +318,6 @@ struct ScreenplayPlanningWorkspace<Editor: View, SecondPane: View>: View {
         .onChange(of: modeRaw) { _, _ in updateScriptKeyYield() }
         .onChange(of: isVisible) { _, _ in updateScriptKeyYield() }
         .onChange(of: controller.selectedBeatID) { _, id in
-            // With an entry open beside the board, picking another 资料 card shows that one.
-            if let id, controller.materialPanel?.followsSelection == true, controller.material(id) != nil,
-               controller.activeTextBeatID == nil {
-                controller.openMaterial(id)
-            }
             guard id != nil, mode.hidesScript || controller.keyboardOwnedByBoard else { return }
             if controller.focusTitleBeatID != id { Self.resignTextFocus() }
         }
@@ -330,9 +334,24 @@ struct ScreenplayPlanningWorkspace<Editor: View, SecondPane: View>: View {
     }
 
     /// A card picked on the outline only leaves the outline; one picked on the
-    /// board is deleted, 资料 cards too. Both undo with ⌘Z. A 整理 suggestion
-    /// picked in the 资料 panel is ignored, as its 忽略 button does.
-    private func deleteKeyboardSelection() {}
+    /// board is deleted. Both undo with ⌘Z.
+    private func deleteKeyboardSelection() {
+        switch mode {
+        case .script:
+            return
+        case .plan:
+            break
+        }
+        if controller.selectedConnectionID != nil {
+            controller.deleteSelectedConnection()
+        } else if let id = controller.selectedBeatID {
+            if controller.selectionOnTimeline, controller.plan.slot(for: id) != nil {
+                controller.unplace(id)
+            } else {
+                controller.deleteBeat(id)
+            }
+        }
+    }
 
     private static func resignTextFocus() {
         guard let window = NSApp.keyWindow, window.firstResponder is NSTextView else { return }

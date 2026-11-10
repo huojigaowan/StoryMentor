@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 /// The screenplay is the default workspace; planning tools remain available.
 struct WorkspaceView: View {
     @Environment(\.modelContext) private var modelContext
-    @Environment(AISettingsStore.self) private var settings
     @Environment(ICloudBackupController.self) private var backup
     @Query(sort: \StoryProject.updatedAt, order: .reverse)
     private var projects: [StoryProject]
@@ -41,7 +40,6 @@ struct WorkspaceView: View {
     @State private var pendingImport: PendingImport?
     // Keep unsent starting ideas above the document identity boundary. Switching
     // episodes or projects in this window must not empty the author's input.
-    @State private var writingSeeds: [UUID: String] = [:]
     @State private var navigator = WritingNavigator()
     @AppStorage("storymentor.workspace.shows-sidebar") private var showsSidebar = true
     @AppStorage(EditorPreferences.appearanceKey) private var appearanceRaw = EditorAppearanceMode.system.rawValue
@@ -80,7 +78,7 @@ struct WorkspaceView: View {
                     .id("\(project.id)-writing-\(project.currentDocumentID)")
             } else {
                 ContentUnavailableView("从一个故事开始", systemImage: "square.and.pencil",
-                    description: Text("新建故事，从任意一个想法与 AI 开始。"))
+                    description: Text("新建故事，从任意一个想法开始。"))
             }
         }
         .frame(minWidth: 720, minHeight: 650)
@@ -97,15 +95,8 @@ struct WorkspaceView: View {
                 }
                 .pickerStyle(.segmented)
                 .controlSize(.regular)
-                .frame(width: 135)
-                .help("正文 · 故事")
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if workshopSession?.generatingEpisodes == true {
-                    Button { workshopSession?.stop() } label: { Image(systemName: "stop.fill") }
-                        .accessibilityLabel("停止分集生成")
-                        .help(workshopSession?.status ?? "停止分集生成")
-                }
+                .frame(width: 90)
+                .help("正文 · 节拍板")
             }
         }
         .task {
@@ -115,9 +106,10 @@ struct WorkspaceView: View {
                 planningModeRaw = ScreenplayPlanningMode.script.rawValue
                 writingLayoutVersion = 1
             }
-            // The 资料 page is on the 节拍板 now.
-            if planningModeRaw == ScreenplayPlanningMode.legacyMaterialPage {
-                planningModeRaw = ScreenplayPlanningMode.bagua.rawValue
+            // The 故事 and 资料 pages are gone; a choice saved there opens the 节拍板.
+            if planningModeRaw == ScreenplayPlanningMode.legacyStoryPage
+                || planningModeRaw == ScreenplayPlanningMode.legacyMaterialPage {
+                planningModeRaw = ScreenplayPlanningMode.plan.rawValue
             }
             activateInitialProject()
             repairLegacyDataIfNeeded()
@@ -132,8 +124,7 @@ struct WorkspaceView: View {
             if let pending = pendingImport {
                 ScriptImportReview(pending: pending,
                     cancel: { pendingImport = nil },
-                    extract: { performImport(pending, fillingEmptyText: false) },
-                    importText: { clean in performImport(pending, fillingEmptyText: true, cleaningSymbols: clean) },
+                    importText: { clean in performImport(pending, cleaningSymbols: clean) },
                     importOriginal: { importOriginalFinalDraft(pending) } )
             }
         }
@@ -143,7 +134,6 @@ struct WorkspaceView: View {
     private var workspaceDestination: Binding<String> {
         Binding(get: { planningModeRaw }, set: { value in
             if let project = selectedProject { ScreenplayEditorSync.flush(projectID: project.id) }
-            workshopSession?.stopDiscussion()
             planningModeRaw = value
         })
     }
@@ -155,7 +145,6 @@ struct WorkspaceView: View {
     private func loadWorkshop() {
         guard let project = selectedProject else { return }
         if workshopSession?.document.projectID == project.id { return }
-        workshopSession?.stop()
         do {
             workshopSession = try WorkshopSessionRegistry.session(projectID: project.id, store: .project(project.id))
         }
@@ -269,12 +258,9 @@ struct WorkspaceView: View {
     }
 
     private func composeWorkspace(_ project: StoryProject) -> some View {
-        let documentID = project.currentDocumentID
-        return MinimalScreenplayDocumentView(
+        MinimalScreenplayDocumentView(
             project: project,
             documents: projects,
-            writingSeed: Binding(get: { writingSeeds[documentID] ?? "" },
-                set: { writingSeeds[documentID] = $0 }),
             onCreateDocument: createNewProject,
             onCreateProject: createNewProject,
             onSelectDocument: selectProject,
@@ -356,26 +342,23 @@ struct WorkspaceView: View {
 
     private func selectProject(_ projectID: UUID) {
         if let project = selectedProject { ScreenplayEditorSync.flush(projectID: project.id) }
-        workshopSession?.stop()
         selectedProjectID = projectID
         persistSelection(projectID)
     }
 
-    /// Reads the picked file and works out its 资料 at once, so the question
-    /// that follows can say what will be added.
+    /// Reads the picked file, so the question that follows can say what will
+    /// happen to 正文.
     private func readImport(_ result: Result<[URL], Error>) {
         guard let project = selectedProject else { return }
-        guard workshopSession?.busy != true, !processingImport else {
-            importProblem = "请先等待当前 AI 任务完成或停止，再导入新的原稿。"; return
+        guard !processingImport else {
+            importProblem = "请先等待当前导入完成，再导入新的原稿。"; return
         }
         do {
             guard let url = try result.get().first else { return }
             let source = try ScriptIntake.readSource(url: url)
-            let pending = PendingImport(source: source,
-                                        plan: ScriptMaterialImport.plan(text: source.text),
-                                        textIsEmpty: ScriptIntake.textIsEmpty(project))
-            guard source.finalDraft != nil || !pending.plan.entries.isEmpty || pending.textIsEmpty else {
-                importProblem = "「\(pending.fileName)」里没有认出人物、梗概、大纲或分集梗概。正文已经有内容，资料和正文都没有改动。"
+            let pending = PendingImport(source: source, textIsEmpty: ScriptIntake.textIsEmpty(project))
+            guard source.finalDraft != nil || pending.textIsEmpty else {
+                importProblem = "正文里已经有内容，「\(pending.fileName)」没有导入。请新建一个故事再导入。"
                 return
             }
             pendingImport = pending
@@ -384,26 +367,21 @@ struct WorkspaceView: View {
         }
     }
 
-    /// To rework a script, its 人物、梗概、大纲 and each episode's synopsis
-    /// go into 资料 and 正文 stays empty: the author redesigns the entries and
-    /// writes the episodes again. The episodes go into 正文 only when asked.
-    private func performImport(_ pending: PendingImport, fillingEmptyText: Bool, cleaningSymbols: Bool = false) {
+    /// Puts a plain-text script into an empty 正文, one episode per marker.
+    private func performImport(_ pending: PendingImport, cleaningSymbols: Bool = false) {
         pendingImport = nil
         guard let project = selectedProject else { return }
-        loadWorkshop()
-        guard let session = workshopSession, session.document.projectID == project.id else { return }
-        guard !session.busy, !processingImport else {
-            importProblem = "请先等待当前 AI 任务完成或停止，再导入新的原稿。"; return
+        guard !processingImport else {
+            importProblem = "请先等待当前导入完成，再导入新的原稿。"; return
         }
         ScreenplayEditorSync.flush(projectID: project.id)
         processingImport = true
         defer { processingImport = false }
         do {
-            let outcome = try ScriptMaterialImport.importScript(
-                pending.text, fileName: pending.fileName, plan: pending.plan, fillingEmptyText: fillingEmptyText,
-                cleaningSymbols: cleaningSymbols,
-                project: project, context: modelContext, session: session, store: .project(project.id))
-            planningModeRaw = ScreenplayPlanningMode.bagua.rawValue
+            let outcome = try ScriptIntake.importText(pending.text, fileName: pending.fileName,
+                cleaningSymbols: cleaningSymbols, project: project, context: modelContext,
+                store: .project(project.id))
+            planningModeRaw = ScreenplayPlanningMode.script.rawValue
             presentEpisodeSplitToast(outcome.summary)
         } catch {
             importProblem = error.localizedDescription
@@ -474,8 +452,8 @@ struct WorkspaceView: View {
     }
 
     private func requestDeleteEpisodes(_ episodes: [StoryEpisode]) {
-        guard workshopSession?.busy != true, !processingImport else {
-            presentEpisodeSplitToast("请先等待当前的 AI 任务或导入完成，再删除分集")
+        guard !processingImport else {
+            presentEpisodeSplitToast("请先等待当前导入完成，再删除分集")
             return
         }
         pendingDeleteEpisodeIDs = episodes.sorted { $0.ordinal < $1.ordinal }.map(\.id)
@@ -637,28 +615,17 @@ private struct PendingImport {
     let source: ScriptIntake.ImportedSource
     var fileName: String { source.fileName }
     var text: String { source.text }
-    let plan: ScriptMaterialImport.Plan
-    /// 正文 has no text at all, so the episodes could go in.
+    /// 正文 has no text at all, so the episodes can go in.
     let textIsEmpty: Bool
 
     var message: String {
-        var lines: [String] = []
-        if plan.entries.isEmpty {
-            lines.append("没有认出可以放进资料的人物、梗概、大纲或分集梗概。")
-        } else {
-            lines.append("资料里会新增：\(ScriptMaterialImport.contents(plan))。已有同名的资料不会被覆盖。")
-            lines.append("改稿时建议正文留空：在资料里重新设计各类内容，再一集一集重写。")
-        }
-        if !textIsEmpty { lines.append("正文里已经有内容，不会改动。") }
-        lines.append("原稿另存在项目文件夹里，“导入稿拆解”仍然可以用。")
-        return lines.joined(separator: "\n")
+        "正文按原稿里的集号分集放好；原稿另存在项目文件夹里。"
     }
 }
 
 private struct ScriptImportReview: View {
     let pending: PendingImport
     let cancel: () -> Void
-    let extract: () -> Void
     let importText: (Bool) -> Void
     let importOriginal: () -> Void
     @State private var cleaningSymbols = false
@@ -667,7 +634,7 @@ private struct ScriptImportReview: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("导入「\(pending.fileName)」").font(.headline)
             if let fdx = pending.source.finalDraft {
-                Text("按原格式导入保留可支持的元素、纸张、标题页、场号与修订。提取为资料只使用文字。")
+                Text("按原格式导入保留可支持的元素、纸张、标题页、场号与修订。")
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(fdx.lossReport.isEmpty ? "未发现已知的格式损失；复杂排版仍请核对。" : "以下内容需要核对：")
@@ -693,7 +660,6 @@ private struct ScriptImportReview: View {
             HStack {
                 Button("取消", action: cancel).keyboardShortcut(.cancelAction)
                 Spacer()
-                if !pending.plan.entries.isEmpty { Button("提取为资料", action: extract) }
                 if pending.source.finalDraft != nil {
                     Button(pending.textIsEmpty ? "按原格式导入正文" : "导入为新故事", action: importOriginal)
                         .keyboardShortcut(.defaultAction)

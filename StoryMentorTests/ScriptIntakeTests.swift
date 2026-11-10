@@ -70,29 +70,6 @@ struct ScriptIntakeTests {
         #expect(!elements.charactersMarkdown.contains("**"))
     }
 
-    @Test func modelJSONReplacesTheStructuralDraft() throws {
-        let fallback = ScriptIntake.Elements(
-            logline: "结构", synopsis: "结构", charactersMarkdown: "## 甲\n待确认。",
-            outlineMarkdown: "## 第1集\n结构", scenes: [], source: "结构"
-        )
-        let raw = """
-        {"logline":"女法医在灵堂坐起","synopsis":"她要查清自己的死","characters":"## 沈清晏\\n身份：法医。","outline":"梗概\\n\\n## 第1集\\n只封存文书。","scenes":[{"episode":1,"scene":1,"heading":"内. 灵堂 - 夜","summary":"坐起"}]}
-        """
-        let decoded = try #require(ScriptIntake.decodeElements(raw, fallback: fallback))
-        #expect(decoded.source == "模型")
-        #expect(decoded.logline == "女法医在灵堂坐起")
-        #expect(decoded.charactersMarkdown.contains("沈清晏"))
-        #expect(decoded.scenes.count == 1)
-    }
-
-    @Test func brokenModelJSONKeepsTheStructuralDraft() {
-        let fallback = ScriptIntake.Elements(
-            logline: "结构", synopsis: "结构", charactersMarkdown: "## 甲",
-            outlineMarkdown: "## 第1集", scenes: [], source: "结构"
-        )
-        #expect(ScriptIntake.decodeElements("不是 JSON", fallback: fallback) == nil)
-    }
-
     @Test func ingestFillsAnEmptyProjectAndDoesNotLock() async throws {
         let store = try makeStore()
         defer { try? FileManager.default.removeItem(at: store.root) }
@@ -134,12 +111,11 @@ struct ScriptIntakeTests {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
-        let result = try await ScriptIntake.ingest(url: url, project: project, context: container.mainContext, client: nil, store: store)
+        let result = try await ScriptIntake.ingest(url: url, project: project, context: container.mainContext, store: store)
 
         #expect(result.wroteBodies)
         #expect(result.wroteCharacterDraft)
         #expect(result.wroteOutlineDraft)
-        #expect(!result.usedAPI)
         #expect(result.episodeCount == 2)
         #expect(project.episodes.count == 2)
         #expect(project.episodes.contains { $0.bodyText.contains("先封存") })
@@ -187,42 +163,15 @@ struct ScriptIntakeTests {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
-        let result = try await ScriptIntake.ingest(url: url, project: project, context: container.mainContext, client: IntakeClient(), store: store)
+        let result = try await ScriptIntake.ingest(url: url, project: project, context: container.mainContext, store: store)
 
         #expect(!result.wroteBodies)
         #expect(!result.wroteCharacterDraft)
         #expect(!result.wroteOutlineDraft)
-        #expect(result.usedAPI)
         #expect(episode.bodyText == "第1集\n原来的正文。")
         #expect(notificationProbe.received == false)
         #expect(try store.read(LockKind.characters.draftPath) == "已有夜间人设草稿，不要盖住。")
         #expect(try store.read(LockKind.outline.draftPath) == "已有夜间大纲草稿，不要盖住。")
-        let saved = try store.read(ScriptIntake.elementsPath)
-        #expect(saved.contains("模型一句话"))
-    }
-
-    @Test func failedModelStillSavesTheStructuralDraft() async throws {
-        let store = try makeStore()
-        defer { try? FileManager.default.removeItem(at: store.root) }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("intake-\(UUID().uuidString).txt")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try "第1集\n\n内. 灵堂 - 夜\n\n顾珩\n先封存。\n".write(to: url, atomically: true, encoding: .utf8)
-        let container = try ModelContainer(for: StoryProject.self, StoryEpisode.self, ScreenplayWorkspaceState.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        let project = StoryProject(id: storeProjectID(store), title: "模型失败")
-        container.mainContext.insert(project)
-        _ = StoryEpisodeStore.ensureLegacyEpisode(project: project, in: container.mainContext)
-
-        let result = try await ScriptIntake.ingest(
-            url: url, project: project, context: container.mainContext, client: FailingIntakeClient(), store: store
-        )
-
-        #expect(!result.usedAPI)
-        #expect(result.wroteBodies)
-        #expect(result.summary.contains("模型没有完成提取"))
-        #expect(try store.read(LockKind.characters.draftPath).contains("顾珩"))
-        let characterLock = try store.url(LockKind.characters.path).path
-        #expect(!FileManager.default.fileExists(atPath: characterLock))
     }
 
     private func makeStore() throws -> LockedBundleStore {
@@ -252,22 +201,5 @@ private final class ScriptIntakeNotificationProbe: @unchecked Sendable {
         received = true
         self.text = text
         self.resetAssignments = resetAssignments
-    }
-}
-
-@MainActor
-private final class FailingIntakeClient: StoryAICompleting {
-    func perform(task: StoryAITask, input: String, store: LockedBundleStore, revising: LockKind?) async throws -> StoryAICompletion {
-        throw WorkbenchError.message("模型暂时没有回应。")
-    }
-}
-
-@MainActor
-private final class IntakeClient: StoryAICompleting {
-    func perform(task: StoryAITask, input: String, store: LockedBundleStore, revising: LockKind?) async throws -> StoryAICompletion {
-        #expect(task == .extractScript)
-        return StoryAICompletion(content: """
-        {"logline":"模型一句话","synopsis":"模型梗概","characters":"## 模型人物\\n身份：待确认。","outline":"## 第1集\\n模型大纲","scenes":[]}
-        """, usage: .zero, task: task)
     }
 }

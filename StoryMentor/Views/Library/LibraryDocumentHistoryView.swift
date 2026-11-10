@@ -14,7 +14,7 @@ struct LibraryDocumentHistoryView: View {
     @State private var selectedID: UUID?
     @State private var historicalText = ""
     @State private var selectedHistoryRange = NSRange(location: 0, length: 0)
-    @State private var live: LibraryAIEditorSnapshot?
+    @State private var live: LibraryEditorSnapshot?
     @State private var error = ""
     @State private var isLoading = true
     @State private var loadedID: UUID?
@@ -75,7 +75,7 @@ struct LibraryDocumentHistoryView: View {
 
     private func load() async {
         do {
-            let snapshot = try editor.captureAIContext()
+            let snapshot = try editor.captureEditContext()
             guard snapshot.sheetID == sheet.id else { throw WorkbenchError.message("当前编辑器已切换到另一篇文稿。") }
             live = snapshot
             versions = try await LibraryDocumentHistory.shared.versions(sheetID: sheet.id)
@@ -105,8 +105,8 @@ struct LibraryDocumentHistoryView: View {
     private func restoreSelection() {
         guard let live, live.selection.length > 0 else { return }
         do {
-            _ = try LibraryAIObjectPolicy.objects(text: historicalText, range: CreativeTextRange(selectedHistoryRange))
-            _ = try LibraryAIObjectPolicy.objects(text: live.text, range: live.selection)
+            _ = try LibraryObjectPolicy.objects(text: historicalText, range: CreativeTextRange(selectedHistoryRange))
+            _ = try LibraryObjectPolicy.objects(text: live.text, range: live.selection)
             let fragment = (historicalText as NSString).substring(with: selectedHistoryRange)
             restore(text: fragment, range: live.selection)
         } catch { self.error = error.localizedDescription }

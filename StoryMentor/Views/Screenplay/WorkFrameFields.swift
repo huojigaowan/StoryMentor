@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 作品框架的几栏：类型与基调、时代与世界、集数、每集篇幅。试一笔与八卦各道推演都读它。
+/// 作品框架的几栏：类型与基调、时代与世界、集数、每集篇幅。
 /// 字边打边存：停 0.8 秒存一次，离开输入框时马上存。只由作者写，程序不猜。
 /// 每一栏是独立的小结构体，免得一个 body 里堆太多推导。
 struct WorkFrameForm: View {
@@ -42,7 +42,7 @@ struct WorkFrameRow<Content: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(label)
                 .interfaceFont(.system(size: 9))
-                .foregroundColor(BaguaPalette.gold.opacity(0.85))
+                .foregroundStyle(.secondary)
                 .frame(width: 30, alignment: .leading)
             content
         }
@@ -207,56 +207,5 @@ struct WorkFrameLengthField: View {
             .labelsHidden()
             .fixedSize()
         }
-    }
-}
-
-// MARK: - 试一笔下方
-
-/// 作品框架还没有类型时，试一笔的输入条下面就地写一句；存下以后试一笔才亮。
-struct StrokeFrameRow: View {
-    let projectID: UUID?
-    let onSaved: () -> Void
-    @State private var genre = ""
-    @State private var world = ""
-
-    private var canSave: Bool { !genre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(WorkFrame.missingGenre, systemImage: "info.circle")
-                .fixedSize(horizontal: false, vertical: true)
-            if let projectID {
-                HStack(spacing: 8) {
-                    TextField("类型与基调，如：古装权谋，大女主", text: $genre)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { save(projectID) }
-                        .accessibilityLabel("类型与基调")
-                    TextField("时代与世界（可以空着）", text: $world)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { save(projectID) }
-                        .accessibilityLabel("时代与世界")
-                    Button("存进作品框架") { save(projectID) }
-                        .disabled(!canSave)
-                        .help("存下以后试一笔就能用；以后在八卦页顶部的作品框架里改")
-                }
-                .foregroundStyle(.primary)
-                .onAppear {
-                    let frame = WorkFrameStore.shared.frame(for: projectID)
-                    if world.isEmpty { world = frame.world }
-                }
-            }
-        }
-        .accessibilityIdentifier("authoring.frame-row")
-    }
-
-    private func save(_ projectID: UUID) {
-        let genre = genre.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !genre.isEmpty else { return }
-        let world = world.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard WorkFrameStore.shared.update(projectID, { frame in
-            frame.genre = genre
-            if !world.isEmpty { frame.world = world }
-        }) else { return }
-        onSaved()
     }
 }

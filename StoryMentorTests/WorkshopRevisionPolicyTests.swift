@@ -79,15 +79,4 @@ struct WorkshopRevisionPolicyTests {
         WorkshopRevisionPolicy.recordChanges(before: before, after: &after)
         #expect(after.revisionChanges == nil)
     }
-
-    @Test func orderingTraversesUnselectedBasisAndRejectsCycles() throws {
-        let base = card(1, .premise, "前提")
-        let middle = card(2, .structure, "结构", links: [.init(sourceID: base.id, role: .basis)])
-        let leaf = card(3, .scenes, "场景", links: [.init(sourceID: middle.id, role: .basis)])
-        let doc = document([leaf, middle, base])
-        #expect(try WorkshopRevisionPolicy.orderedCardIDs([leaf.id], document: doc) == [leaf.id])
-        #expect(try WorkshopRevisionPolicy.orderedCardIDs([base.id, leaf.id], document: doc) == [base.id, leaf.id])
-        var a = base; a.links = [.init(sourceID: leaf.id, role: .basis)]
-        #expect(throws: WorkbenchError.self) { try WorkshopRevisionPolicy.orderedCardIDs([a.id], document: document([a, middle, leaf])) }
-    }
 }

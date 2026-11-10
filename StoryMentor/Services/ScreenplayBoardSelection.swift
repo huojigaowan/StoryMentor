@@ -16,7 +16,6 @@ extension ScreenplayPlanningController {
         claimKeyboard()
         focusTitleBeatID = nil
         selectedConnectionID = nil
-        selectedDigestID = nil
         selectionOnTimeline = false
         selectedBeatID = nextPrimary
         pickedBoardBeatIDs = valid

@@ -31,7 +31,7 @@ struct ScreenplayBeatTemplateTests {
         defer { fixture.cleanup() }
         let id = try fixture.workshop.add(.characters)
         try fixture.workshop.edit(id, title: "沈清晏", text: "她坚持查明真相。")
-        try fixture.workshop.lock(id)
+        try fixture.workshop.lockAsAnEarlierVersionDid(id)
         let lockID = try #require(fixture.workshop.card(id)?.activeLockID)
         fixture.controller.synchronizeWorkshop()
         let beat = try #require(fixture.controller.plan.beats.first)
@@ -138,6 +138,23 @@ struct ScreenplayBeatTemplateTests {
         func cleanup() {
             try? FileManager.default.removeItem(at: store.root)
             if let root = try? LockedBundleStore.project(project.id).root { try? FileManager.default.removeItem(at: root) }
+        }
+    }
+}
+
+/// Older versions could lock a card; the app no longer can. This writes one
+/// the way they did, so retiring old locks stays tested.
+@MainActor
+extension WorkshopSession {
+    func lockAsAnEarlierVersionDid(_ id: UUID) throws {
+        try change { document in
+            guard let index = document.cards.firstIndex(where: { $0.id == id }) else { return }
+            let card = document.cards[index]
+            let version = WorkshopLockVersion(id: UUID(), number: card.versions.count + 1, title: card.title,
+                text: card.draft, episodeOrdinal: card.episodeOrdinal, dependencyHash: "",
+                contentHash: LockedBundleStore.hash(card.title + "|\(card.episodeOrdinal)|" + card.draft), createdAt: .now)
+            document.cards[index].versions.append(version)
+            document.cards[index].activeLockID = version.id
         }
     }
 }

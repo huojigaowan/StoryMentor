@@ -11,7 +11,6 @@ struct EpisodeDeletionTests {
         let container: ModelContainer
         let project: StoryProject
         let store: LockedBundleStore
-        let digests: StoryDigestCoordinator
         var context: ModelContext { container.mainContext }
 
         func episode(_ id: UUID) -> StoryEpisode? { project.episodes.first { $0.id == id } }
@@ -37,9 +36,7 @@ struct EpisodeDeletionTests {
         project.screenplayText = first?.bodyText ?? ""
         try container.mainContext.save()
         let store = LockedBundleStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-        let suite = "EpisodeDeletionTests-\(UUID().uuidString)"
-        return Rig(container: container, project: project, store: store,
-                   digests: StoryDigestCoordinator(defaults: UserDefaults(suiteName: suite)!))
+        return Rig(container: container, project: project, store: store)
     }
 
     private func keepingTombstones<T>(_ body: () throws -> T) rethrows -> T {
@@ -65,7 +62,7 @@ struct EpisodeDeletionTests {
             // The third episode is open, and it is one of the two that go.
             _ = try StoryEpisodeStore.activate(episodeID: ids[2], project: rig.project, in: rig.context)
             rig.context.insert(ScreenplayWorkspaceState(projectID: ids[2]))
-            try rig.store.write("{}", to: StoryDigestStore.path(for: ids[2]))
+            try rig.store.write("{}", to: StoryEpisodeStore.legacyDigestPath(ids[2]))
             var plan = ScreenplayStoryPlan()
             let beats = (1...5).map { ScreenplayBeat(title: "卡片\($0)") }
             plan.beats = beats
@@ -79,7 +76,7 @@ struct EpisodeDeletionTests {
             try SeriesStoryPlanStore.write(plan, store: rig.store)
 
             let result = try StoryEpisodeStore.delete([rig.episode(ids[0])!, rig.episode(ids[2])!],
-                project: rig.project, in: rig.context, store: rig.store, digests: rig.digests)
+                project: rig.project, in: rig.context, store: rig.store)
 
             #expect(result.ordinals == [1, 3])
             #expect(!result.madeBlankEpisode)
@@ -94,8 +91,8 @@ struct EpisodeDeletionTests {
             let folder = try #require(result.backupFolder)
             #expect(try rig.store.read("\(folder)/第1集.fountain") == "内. 茶馆 - 日\n\n掌柜擦着桌子。\n")
             #expect(try rig.store.read("\(folder)/第3集-雨夜.fountain") == "内. 当铺 - 夜\n\n雨下个不停。\n")
-            #expect(!FileManager.default.fileExists(atPath: try rig.store.url(StoryDigestStore.path(for: ids[2])).path))
-            #expect(FileManager.default.fileExists(atPath: try rig.store.url("\(folder)/\(StoryDigestStore.path(for: ids[2]))").path))
+            #expect(!FileManager.default.fileExists(atPath: try rig.store.url(StoryEpisodeStore.legacyDigestPath(ids[2])).path))
+            #expect(FileManager.default.fileExists(atPath: try rig.store.url("\(folder)/\(StoryEpisodeStore.legacyDigestPath(ids[2]))").path))
 
             let saved = try #require(try SeriesStoryPlanStore.read(store: rig.store))
             let episodeOf = Dictionary(uniqueKeysWithValues: saved.timeline.map { ($0.beatID, $0.episode) })
@@ -127,7 +124,7 @@ struct EpisodeDeletionTests {
             let ids = rig.ordered.map(\.id)
 
             let result = try StoryEpisodeStore.delete(rig.project.episodes, project: rig.project, in: rig.context,
-                store: rig.store, digests: rig.digests)
+                store: rig.store)
 
             #expect(result.madeBlankEpisode)
             #expect(result.ordinals == [1, 2])

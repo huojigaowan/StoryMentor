@@ -13,7 +13,7 @@ nonisolated struct LibraryDocumentVersion: Codable, Equatable, Identifiable, Sen
     let utf16Count: Int
 }
 
-/// Independent of AI trials and SwiftData. Text blobs are compressed and
+/// Independent of SwiftData. Text blobs are compressed and
 /// content-addressed; publishing metadata is the final atomic operation.
 nonisolated enum LibraryDocumentHistoryIO {
     static func directory(_ sheetID: UUID, root: URL) -> URL {
@@ -177,14 +177,14 @@ enum LibraryDocumentHistory {
         ? FileManager.default.temporaryDirectory.appendingPathComponent("storymentor-history-" + UUID().uuidString)
         : ApplicationDataLocation.currentRoot.appendingPathComponent(ProductIdentity.applicationSupportFolder + "/Projects/DocumentHistory"))
 
-    static func restore(text: String, range: CreativeTextRange?, snapshot: LibraryAIEditorSnapshot,
+    static func restore(text: String, range: CreativeTextRange?, snapshot: LibraryEditorSnapshot,
                         editor: LibraryEditorSession, sheet: LibrarySheet,
                         model: LibraryWorkspaceModel, context: ModelContext) throws {
         guard sheet.id == snapshot.sheetID, !sheet.isDeleted, !LibraryStore.isInTrash(sheet),
               sheet.modelContext === context, let commit = editor.historyCommitHandler else {
             throw WorkbenchError.message("请在原文稿的可编辑窗口中恢复历史。")
         }
-        let live = try editor.captureAIContext()
+        let live = try editor.captureEditContext()
         guard live.sheetID == snapshot.sheetID, live.contentHash == snapshot.contentHash else {
             throw WorkbenchError.message("正文已变化，请重新打开历史并核对恢复范围。")
         }
@@ -216,7 +216,7 @@ enum LibraryDocumentHistory {
 
 @MainActor
 struct LibraryDocumentRestoreCommit {
-    let snapshot: LibraryAIEditorSnapshot
+    let snapshot: LibraryEditorSnapshot
     let range: CreativeTextRange
     let replacement: String
     let persist: (UUID, String) throws -> Void

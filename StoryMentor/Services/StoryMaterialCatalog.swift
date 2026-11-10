@@ -1,16 +1,12 @@
 import Foundation
 
-/// The 资料 the author has right now, as the model should see it: every entry
-/// is its current version and binds the model, except the 分集 entries of
-/// other episodes, which are context for those episodes only. Archived cards,
-/// episode-text cards and the untyped cards of the beat board (brainstorming)
-/// are left out; `board` hands those cards to 资料试写 on their own.
+/// The 资料 the author has right now, for search: every entry is its current
+/// version. Archived cards, episode-text cards and the untyped cards of the
+/// beat board are left out.
 @MainActor
 enum StoryMaterialCatalog {
-    /// No 资料 file at all is an empty shelf. A file that exists but cannot be
-    /// read stops the request: sending without the author's settings would
-    /// break the promise that 资料 is always respected. `episode` is the
-    /// episode being written, if any.
+    /// No 资料 file at all is an empty shelf. `episode` is the episode being
+    /// written, if any.
     static func current(store: LockedBundleStore, episode: Int? = nil) throws -> [CreativeStoryMaterial] {
         let source = try read(store)
         return materials(plan: source.plan, workshop: source.workshop, episode: episode, frame: source.frame)
@@ -24,14 +20,6 @@ enum StoryMaterialCatalog {
         return merged.episodePlan(episode)
     }
 
-    /// Every untyped card on the beat board, on an outline or not, in reading
-    /// order, with the lines drawn between cards. 资料试写 reads them all;
-    /// 推回 leaves out the cards it is about.
-    static func board(store: LockedBundleStore, excluding beatIDs: Set<UUID> = []) throws -> MaterialBoard {
-        let source = try read(store)
-        return board(plan: source.plan, workshop: source.workshop, excluding: beatIDs)
-    }
-
     private static func read(_ store: LockedBundleStore) throws -> (plan: ScreenplayStoryPlan, workshop: StoryWorkshop?,
                                                                    frame: WorkFrame?) {
         do {
@@ -39,28 +27,8 @@ enum StoryMaterialCatalog {
             return (try SeriesStoryPlanStore.read(store: store) ?? ScreenplayStoryPlan(), workshop,
                     try WorkFrameStore.read(store: store))
         } catch {
-            throw WorkbenchError.message("资料读取失败，无法确认锁定的设定，这一笔没有发送。可以先在节拍板上检查资料后重试，正文照常可写。（\(error.localizedDescription)）")
+            throw WorkbenchError.message("资料读取失败。可以先在资料页检查后重试，正文照常可写。（\(error.localizedDescription)）")
         }
-    }
-
-    static func board(plan: ScreenplayStoryPlan, workshop: StoryWorkshop?, excluding beatIDs: Set<UUID> = []) -> MaterialBoard {
-        let merged = workshop.map { plan.mergingWorkshop($0) } ?? plan
-        let cards = merged.beats.filter { $0.templateArea == nil && $0.workshopCardID == nil && !beatIDs.contains($0.id) }
-            .sorted { $0.y != $1.y ? $0.y < $1.y : $0.x < $1.x }
-            .compactMap { beat -> MaterialBoardCard? in
-                let title = beat.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let text = beat.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty || !text.isEmpty else { return nil }
-                return MaterialBoardCard(title: title, text: text, outline: outline(of: beat.id, in: merged))
-            }
-        let titles = Dictionary(merged.beats.map { ($0.id, $0.title.trimmingCharacters(in: .whitespacesAndNewlines)) },
-                                uniquingKeysWith: { first, _ in first })
-        let connections = merged.connections.compactMap { link -> String? in
-            guard let source = titles[link.sourceID], let target = titles[link.targetID] else { return nil }
-            return (source.isEmpty ? "未命名卡片" : source) + (link.bidirectional ? " ↔ " : " → ")
-                + (target.isEmpty ? "未命名卡片" : target)
-        }
-        return MaterialBoard(cards: cards, connections: connections)
     }
 
     /// "第1集 · 大纲 1 · 4–5.125" when the card sits on an outline.

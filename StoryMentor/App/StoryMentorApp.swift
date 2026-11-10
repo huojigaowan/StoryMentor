@@ -4,7 +4,6 @@ import SwiftUI
 @main
 struct StoryMentorApp: App {
   @NSApplicationDelegateAdaptor(WritingApplicationDelegate.self) private var applicationDelegate
-  @State private var aiSettings: AISettingsStore
   @State private var backup = ICloudBackupController()
   /// The screenplay store and the 文库's own store, side by side.
   private let container: ModelContainer
@@ -29,7 +28,6 @@ struct StoryMentorApp: App {
       exit(ok ? 0 : 1)
     }
     #endif
-    _aiSettings = State(initialValue: AISettingsStore())
     // The chosen 标记 decides how every sheet is read and counted; load it first.
     container = LibraryStore.appContainer(inMemory: Self.usesIsolatedPreview)
     _ = LibraryMarkupStore.shared
@@ -52,7 +50,6 @@ struct StoryMentorApp: App {
         }
       }
         .environment(backup)
-        .environment(aiSettings)
         .interfaceTypographyPreferences()
         .writingToolsBehavior(.disabled)
         .background { WritingWindowCloseGate().frame(width: 0, height: 0) }
@@ -79,7 +76,6 @@ struct StoryMentorApp: App {
     Settings {
       StudioSettingsView()
         .environment(backup)
-        .environment(aiSettings)
         .interfaceTypographyPreferences()
         .writingToolsBehavior(.disabled)
         .defaultAppStorage(Self.usesIsolatedPreview

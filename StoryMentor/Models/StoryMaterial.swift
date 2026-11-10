@@ -11,8 +11,6 @@ nonisolated enum StoryMaterialGroup: String, Codable, CaseIterable, Identifiable
     case premise, antagonism, world, episodes, genre, direction
 
     static let allCases: [Self] = [.theme, .characters, .plot, .legacy]
-    /// What 正文整理 may file things under.
-    static let digestGroups: [Self] = [.theme, .characters, .plot]
 
     var id: Self { self }
 
@@ -30,20 +28,6 @@ nonisolated enum StoryMaterialGroup: String, Codable, CaseIterable, Identifiable
         switch self {
         case .genre, .direction: .premise
         default: self
-        }
-    }
-
-    /// Whether a suggestion filed under `self` may be about an entry on the
-    /// (former) shelf `current`. Older broad shelves covered several later
-    /// ones. This only establishes eligibility: callers must also require an
-    /// unambiguous name and reject conflicting target IDs before matching.
-    func canRegroup(to current: Self) -> Bool {
-        let target = current.former
-        switch self {
-        case .direction: return [Self.premise, .theme, .plot].contains(target)
-        case .characters, .antagonism: return [Self.characters, .antagonism].contains(target)
-        case .plot: return [Self.premise, .plot].contains(target)
-        default: return former == target
         }
     }
 
@@ -78,8 +62,6 @@ nonisolated enum StoryMaterialGroup: String, Codable, CaseIterable, Identifiable
 
     /// The type a new entry on this shelf is stored as. Old shelves make none.
     var areas: [WorkshopArea] { pillar.map { [$0.area] } ?? [] }
-
-    var blankArea: WorkshopArea { pillar?.area ?? .theme }
 }
 
 extension WorkshopArea {
@@ -92,25 +74,8 @@ extension WorkshopArea {
         }
     }
 
-    /// The shelf this type was on before the three tables, for matching
-    /// 正文整理 suggestions to entries as they always were.
-    nonisolated var formerShelf: StoryMaterialGroup {
-        switch self {
-        case .genre, .premise, .synopsis: .premise
-        case .theme: .theme
-        case .characters, .relationships, .expression: .characters
-        case .conflict: .antagonism
-        case .world, .rule, .location, .prop: .world
-        case .ending, .structure, .events, .storyline, .timeline, .information, .viewpoint: .plot
-        case .outline, .sequence, .scenes, .manuscript: .episodes
-        }
-    }
-
     /// The table this type opens as; old types have none.
     nonisolated var pillar: StoryPillar? { StoryPillar(area: self) }
-
-    /// Preserve the specific type for its questions, guidance and AI request.
-    nonisolated var materialArea: Self { self }
 }
 
 /// One 资料 entry as it was given to the model for one request: the entry's
@@ -150,15 +115,6 @@ nonisolated struct CreativeStoryMaterial: Codable, Equatable, Identifiable, Send
         self.episode = episode
         self.references = references.isEmpty ? nil : references
     }
-
-    var isBinding: Bool { status == .current || status == .locked || status == .needsReview }
-
-    /// The 作品框架: sent first and never left out for room. It is filed
-    /// under the old 故事类型 shelf, which older records also use.
-    var isWorkFrame: Bool { group == .genre && kind == WorkFrame.title }
-
-    /// The shelf a request names: the 作品框架 is its own.
-    var groupTitle: String { isWorkFrame ? WorkFrame.title : group.title }
 }
 
 /// One episode's outline as one request carried it. Only cards the author

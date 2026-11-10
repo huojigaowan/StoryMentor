@@ -94,18 +94,6 @@ enum MaterialHistoryStore {
         return added
     }
 
-    /// Takes back the latest version while it is still the one given: 撤回
-    /// right after 留下. Returns the version the entry goes back to.
-    static func removeLatest(entryID: UUID, ifID id: UUID, store: LockedBundleStore) throws -> MaterialVersion? {
-        let url = try store.url(path(entryID))
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        var history = try load(entryID: entryID, title: "", text: "", store: store)
-        guard history.latest?.id == id else { return nil }
-        history.versions.removeLast()
-        try save(history, store: store)
-        return history.latest
-    }
-
     private static func seeded(entryID: UUID, earlier: [WorkshopLockVersion]) -> MaterialHistory {
         var history = MaterialHistory(entryID: entryID)
         for lock in earlier.sorted(by: { $0.number < $1.number }) {

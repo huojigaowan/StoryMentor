@@ -17,8 +17,6 @@ extension FocusedValues {
 /// One invisible bridge belongs to each writing window; it adds no menu items.
 @MainActor
 struct WritingKeyboardShortcuts: View {
-    @FocusedValue(\.materialActions) private var material
-    @FocusedValue(\.authoringActions) private var paper
     @FocusedValue(\.screenplayEditorActions) private var editor
     @FocusedValue(\.screenplayPlanningActions) private var planning
     @FocusedValue(\.screenplayViewActions) private var script
@@ -40,28 +38,6 @@ struct WritingKeyboardShortcuts: View {
         // common keyboard layouts. Compare the intended shortcut consistently.
         if flags.contains(.shift), key == "|" { key = "\\" }
 
-        let authoring = material ?? paper
-        let isReturn = event.keyCode == 36 || event.keyCode == 76
-        if isReturn, flags == .command {
-            guard let authoring, authoring.isPreviewing ? authoring.canKeep : (authoring.isComposing || authoring.canStroke || authoring.canGlance) else { return false }
-            authoring.primary()
-            return true
-        }
-        if isReturn, flags == [.command, .option] {
-            guard let authoring, authoring.canKeepOnlyHere else { return false }
-            authoring.keepOnlyHere()
-            return true
-        }
-        if key == ".", flags == .command {
-            guard let authoring, authoring.canDismiss else { return false }
-            authoring.dismiss()
-            return true
-        }
-        if key == "i", flags == [.command, .option] {
-            guard let authoring else { return false }
-            authoring.togglePanel()
-            return true
-        }
         if flags == [.command, .option], let digit = Int(key), (1...ScreenplayPlanningMode.allCases.count).contains(digit) {
             guard let planning else { return false }
             let modes = ScreenplayPlanningMode.allCases

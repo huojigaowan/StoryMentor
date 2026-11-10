@@ -12,8 +12,8 @@ struct LibraryStatisticsRequest: Identifiable {
 
 /// The 文库, after Ulysses: groups on the left, the group's sheets in the
 /// middle, the editor's panes and tabs (as Obsidian arranges them), and the
-/// 操作面板 on the right. The 文库 is the author's own and stays local: no
-/// AI works here, and the system's Writing Tools are off.
+/// 操作面板 on the right. The 文库 is the author's own and stays local; the
+/// system's Writing Tools are off.
 
 struct LibraryWorkspaceView: View {
     @Environment(\.modelContext) private var context
@@ -64,7 +64,6 @@ struct LibraryWorkspaceView: View {
     @State private var selectionOutsideProject: LibrarySidebarItem?
     @State private var didPrepare = false
     @State private var showsDocumentHistory = false
-    @State private var showsReviewNotes = false
 
     private var scrolling: LibraryFixedScrolling { LibraryFixedScrolling(rawValue: scrollingRaw) ?? .off }
     private var focusHighlight: LibraryFocusHighlight { LibraryFocusHighlight(rawValue: focusRaw) ?? .none }
@@ -112,11 +111,6 @@ struct LibraryWorkspaceView: View {
             .sheet(isPresented: $showsDocumentHistory) {
                 if let sheet = currentSheet {
                     LibraryDocumentHistoryView(sheet: sheet, editor: model.activeSession, model: model, context: context)
-                }
-            }
-            .sheet(isPresented: $showsReviewNotes) {
-                if let sheet = currentSheet {
-                    WritingReviewNotesView(sheet: sheet, editor: model.activeSession, model: model, context: context)
                 }
             }
             .sheet(item: $renamingGroup) { group in
@@ -229,12 +223,10 @@ struct LibraryWorkspaceView: View {
                     openWindow(id: "library-document", value: sheet.id)
                 }
                 .disabled(currentSheet == nil)
-                Button("中文校对与批注") { showsReviewNotes = true }
-                    .disabled(!canUseSheetTools)
             } label: { Label("写作工具", systemImage: "ellipsis.circle") }
             .labelStyle(.iconOnly)
             .menuIndicator(.hidden)
-            .help("写作工具：独立窗口、中文校对与批注")
+            .help("写作工具：在独立窗口打开")
             .accessibilityLabel("写作工具")
             Button("正文历史", systemImage: "clock.arrow.circlepath") { showsDocumentHistory = true }
                 .labelStyle(.iconOnly).disabled(!canUseSheetTools)

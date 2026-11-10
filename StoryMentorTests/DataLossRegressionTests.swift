@@ -18,28 +18,6 @@ struct DataLossRegressionTests {
         #expect(try rig.store.read(SeriesStoryPlanStore.path) == damaged)
     }
 
-    @Test func brokenHistoryPreventsAdoptionAndKeepsBothTexts() throws {
-        let rig = try SafetyRig()
-        defer { rig.cleanup() }
-        let controller = ScreenplayPlanningController(session: rig.session)
-        let id = try #require(controller.addTemplate(.characters))
-        controller.editText(id, title: "人物", body: "作者原文")
-        _ = controller.flushTextEdits()
-        let beat = try #require(controller.plan.beats.first { $0.id == id })
-        try rig.store.write("{broken", to: MaterialHistoryStore.path(id))
-        var trial = MaterialTrialRecord(entryID: id, baseTitle: beat.title, baseText: beat.body,
-                                        scope: .init(kind: .whole), notes: [])
-        trial.draft = "AI 候选"
-        try rig.store.write(String(decoding: JSONEncoder().encode(trial), as: UTF8.self), to: MaterialTrialSession.path(id))
-        let session = try #require(controller.trialSession(for: beat))
-        let adopted = controller.keepTrial(id)
-        #expect(!adopted)
-        #expect(controller.plan.beats.first { $0.id == id }?.body == "作者原文")
-        #expect(session.candidate == "AI 候选")
-        #expect(try rig.store.read(MaterialHistoryStore.path(id)) == "{broken")
-        #expect(FileManager.default.fileExists(atPath: try rig.store.url(MaterialTrialSession.path(id)).path))
-    }
-
     @Test func aPlanCorruptedAfterOpeningCannotBeOverwritten() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

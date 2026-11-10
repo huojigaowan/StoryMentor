@@ -14,7 +14,6 @@ final class ScreenplayPageHarness {
     let project: StoryProject
     let window: NSWindow
     private var savedDefaults: [String: Any?] = [:]
-    private let previewToken: UUID
 
     /// `withWorkshop` gives the page the card store the app gives it, so entries
     /// can be locked. `clickable` puts the page in a panel that can be the key
@@ -53,15 +52,9 @@ final class ScreenplayPageHarness {
         container.mainContext.insert(project)
         try ProjectPersistenceStore.savePendingChanges(in: container.mainContext)
         let workshop = withWorkshop ? try WorkshopSession(projectID: project.id, store: .project(project.id)) : nil
-        previewToken = CreativePreviewClient.beginTesting()
-        let root = MinimalScreenplayDocumentView(project: project, documents: [project], writingSeed: .constant(""),
+        let root = MinimalScreenplayDocumentView(project: project, documents: [project],
             onCreateDocument: { nil }, onSelectDocument: { _ in }, onRenameDocument: { _ in },
             workshopSession: workshop)
-            // Never the author's own connection: a page left edited asks for 整理
-            // when it closes, and that must not reach a real model.
-            .environment(AISettingsStore(testConfiguration: AIConfiguration(apiKey: "test",
-                baseURL: URL(string: "https://example.invalid")!, model: "test", thinkingEnabled: false,
-                provider: .deepSeek)))
             .modelContainer(container)
             .frame(width: size.width, height: size.height)
         if clickable {
@@ -86,7 +79,7 @@ final class ScreenplayPageHarness {
     }
 
     var paper: ScreenplayPaperTextView? {
-        Self.subviews(of: window.contentView).compactMap { $0 as? ScreenplayPaperTextView }.first { $0.proposalMarks == nil }
+        Self.subviews(of: window.contentView).compactMap { $0 as? ScreenplayPaperTextView }.first
     }
     var scrollView: NSScrollView? { paper?.enclosingScrollView }
     var editorCoordinator: FountainTextEditor.Coordinator? { paper?.delegate as? FountainTextEditor.Coordinator }
@@ -245,7 +238,6 @@ final class ScreenplayPageHarness {
         window.orderOut(nil)
         window.close()
         for (key, value) in savedDefaults { UserDefaults.standard.set(value, forKey: key) }
-        CreativePreviewClient.endTesting(previewToken)
         // Planning and 整理 files are written under the project's own folder.
         if let root = try? LockedBundleStore.project(project.id).root { try? FileManager.default.removeItem(at: root) }
     }
@@ -255,7 +247,7 @@ final class ScreenplayPageHarness {
         let responder = window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
         guard let planning else { return "responder=\(responder) planning=nil" }
         return "responder=\(responder) ownedByBoard=\(planning.keyboardOwnedByBoard) activeText=\(planning.activeTextBeatID != nil) "
-            + "beat=\(planning.selectedBeatID != nil) digest=\(planning.selectedDigestID != nil) "
-            + "deletable=\(planning.hasDeletableMaterialSelection) key=\(window.isKeyWindow)"
+            + "beat=\(planning.selectedBeatID != nil) "
+            + "key=\(window.isKeyWindow)"
     }
 }

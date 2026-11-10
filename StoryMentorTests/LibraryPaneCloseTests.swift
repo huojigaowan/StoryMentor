@@ -273,8 +273,6 @@ private final class PaneCloseHarness {
             window.contentView = NSHostingView(rootView: LibraryWorkspaceView(
                 model: model, screenplayProjects: [], onOpenScreenplay: { _ in },
                 onNewScreenplay: {}, onDeleteScreenplay: { _ in }, onShowScreenplay: {})
-                .environment(AISettingsStore(testConfiguration: AIConfiguration(apiKey: "test",
-                    baseURL: URL(string: "https://example.invalid")!, model: "test", thinkingEnabled: false)))
                 .modelContainer(container))
         } else {
             window.contentView = NSHostingView(rootView: PaneCloseRoot(model: model, sheet: sheet)

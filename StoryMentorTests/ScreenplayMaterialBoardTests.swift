@@ -9,11 +9,12 @@ import Testing
 @MainActor
 struct ScreenplayMaterialBoardTests {
     @Test func savedPagesOpenTheBoardForTheOldMaterialPage() {
-        #expect(ScreenplayPlanningMode.allCases == [.script, .bagua])
-        #expect(ScreenplayPlanningMode.stored(ScreenplayPlanningMode.legacyMaterialPage) == .bagua)
-        #expect(ScreenplayPlanningMode.stored("节拍规划") == .bagua)
+        #expect(ScreenplayPlanningMode.allCases == [.script, .plan])
+        #expect(ScreenplayPlanningMode.stored(ScreenplayPlanningMode.legacyStoryPage) == .plan)
+        #expect(ScreenplayPlanningMode.stored(ScreenplayPlanningMode.legacyMaterialPage) == .plan)
+        #expect(ScreenplayPlanningMode.stored("节拍规划") == .plan)
         #expect(ScreenplayPlanningMode.stored("剧本") == .script)
-        #expect(ScreenplayPlanningMode.stored("并排") == .bagua)
+        #expect(ScreenplayPlanningMode.stored("并排") == .script)
         #expect(ScreenplayPlanningMode.stored("") == .script)
     }
 
@@ -22,7 +23,7 @@ struct ScreenplayMaterialBoardTests {
             #expect(StoryMaterialGroup.allCases.contains(area.materialGroup))
         }
         for group in StoryMaterialGroup.allCases where group.pillar != nil {
-            #expect(group.areas == [group.blankArea])
+            #expect(group.areas.count == 1)
             #expect(group.areas.allSatisfy { $0.materialGroup == group })
         }
         #expect(WorkshopArea.location.materialGroup == .legacy)
@@ -95,11 +96,10 @@ struct ScreenplayMaterialBoardTests {
         let controller = ScreenplayPlanningController(session: session, workshop: workshop)
 
         let freeID = controller.addBeat()
-        let blankID = try #require(controller.addTemplate(StoryMaterialGroup.characters.blankArea))
+        let blankID = try #require(controller.addTemplate(.characters))
         let blank = try #require(controller.material(blankID))
         #expect(blank.body.isEmpty)
         #expect(blank.templateArea == .characters)
-        #expect(controller.materialPanel == .entry(blankID))
         let free = try #require(controller.plan.beats.first { $0.id == freeID })
         #expect(!free.boardFrame.intersects(blank.boardFrame))
         #expect(controller.boardSelectionIDs == [blankID])
@@ -115,8 +115,6 @@ struct ScreenplayMaterialBoardTests {
         #expect(controller.timelineTarget(for: freeID, at: onLane) != nil)
         #expect(controller.timelineTarget(for: blankID, at: onLane) == nil)
 
-        controller.closeMaterialPanel()
-        #expect(controller.materialPanel == nil)
         controller.editText(freeID, title: "渡口", body: "每晚只开一班船。")
         controller.flushTextEdits()
         let before = try #require(controller.plan.beats.first { $0.id == freeID })
@@ -127,10 +125,8 @@ struct ScreenplayMaterialBoardTests {
         #expect(converted.workshopCardID != nil)
         #expect(converted.boardFrame.origin == before.boardFrame.origin)
         #expect(converted.templateArea?.materialGroup == .plot)
-        #expect(controller.materialPanel == .entry(freeID))
 
         controller.deleteBeat(freeID)
-        #expect(controller.materialPanel == nil)
         #expect(controller.material(freeID) == nil)
     }
 }

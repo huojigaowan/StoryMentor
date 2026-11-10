@@ -98,7 +98,7 @@ struct BackupFieldCoverageTests {
         sheet.glueID = UUID()
         sheet.graphTintRaw = "可选文字"
         sheet.linkAliasesData = Data([1, 3, 5, 7, 255])
-        sheet.writingFormRaw = WritingForm.poetry.rawValue
+        sheet.writingFormRaw = "诗歌"
         let attachment = LibraryAttachment(kind: .file, fileName: "附件", typeIdentifier: "public.data", data: Data([1]))
         source.mainContext.insert(attachment)
         attachment.kindRaw = "LibraryAttachment.kindRaw：重要原文"

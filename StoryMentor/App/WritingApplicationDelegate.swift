@@ -60,7 +60,6 @@ enum WritingTerminationStore {
             StoryEpisodeStore.captureCurrent(project: project)
         }
         try WorkspaceBackupFlushRegistry.flush()
-        LibraryAIWorkspace.shared.flush()
         try context.save()
     }
 

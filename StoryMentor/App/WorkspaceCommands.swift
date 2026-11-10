@@ -45,6 +45,11 @@ struct WorkspaceCommands: Commands {
     @CommandsBuilder
     private var screenplayViewMenu: some Commands {
         CommandGroup(before: .toolbar) {
+            ForEach(Array(ScreenplayPlanningMode.allCases.enumerated()), id: \.element.id) { index, mode in
+                Button(mode.displayTitle + "视图") { planning?.setMode(mode) }
+                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
+                    .disabled(planning == nil)
+            }
             Menu("分屏") {
                 ForEach(ScreenplaySplitAxis.allCases) { axis in
                     Button(axis.title) { planning?.setSplitAxis(axis) }
@@ -97,7 +102,7 @@ struct WorkspaceCommands: Commands {
                 planning?.setOutlineHidden(planning?.outlineHidden != true)
             }
             .keyboardShortcut("m", modifiers: [.command, .shift])
-            .disabled(true)
+            .disabled(planning?.mode != .plan)
             Divider()
             Button(script?.showsRuler == true ? "隐藏标尺" : "显示标尺") {
                 script?.setShowsRuler(script?.showsRuler != true)
@@ -115,7 +120,9 @@ struct WorkspaceCommands: Commands {
     /// On the 节拍板 with no words being edited, cut, copy and paste act on
     /// cards, as on Final Draft's board.
     private var boardTakingPasteboard: ScreenplayPlanningController? {
-        nil
+        guard let board, planning?.mode == .plan else { return nil }
+        if let text = NSApp.keyWindow?.firstResponder as? NSTextView, !(text is ScreenplayPaperTextView) { return nil }
+        return board
     }
 
     /// The picked card. A 资料 card is copied but never cut: pasted, it

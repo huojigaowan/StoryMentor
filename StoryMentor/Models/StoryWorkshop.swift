@@ -104,7 +104,6 @@ nonisolated enum WorkshopArea: String, Codable, CaseIterable, Identifiable, Send
     /// The types the old whole-script analysis (导入稿拆解) asks for and
     /// requires. 故事类型 came later: a saved analysis without one still
     /// restores, and one that has it is accepted.
-    static let legacyAnalysisAreas: [WorkshopArea] = allCases.filter { $0 != .manuscript && $0 != .genre && $0 != .sequence }
     var template: String {
         switch self {
         case .genre: "作品形式：\n题材与类型：\n基调与风格：\n篇幅与节奏：\n观众与平台：\n类型惯例与反套路："
@@ -272,17 +271,6 @@ nonisolated enum WorkshopPolicy {
         guard let lock = card.lock else { return .draft }
         return (card.migratedDependencyHash ?? lock.dependencyHash) == dependencyHash(for: card, in: document) ? .locked : .needsReview
     }
-    static func unresolvedBases(for card: WorkshopCard, in document: StoryWorkshop) -> [WorkshopCard] {
-        card.links.filter { $0.role == .basis }.compactMap { link in
-            document.cards.first { $0.id == link.sourceID }
-        }.filter { $0.archived || state(of: $0, in: document) != .locked }
-    }
-    static func requireReady(_ card: WorkshopCard, in document: StoryWorkshop) throws {
-        let missing = unresolvedBases(for: card, in: document)
-        guard missing.isEmpty else {
-            throw WorkbenchError.message("你选择作为依据的元素尚未确认：" + missing.map(\.title).joined(separator: "、") + "。可以继续讨论，或手动调整关联。")
-        }
-    }
     static func lockedContext(_ document: StoryWorkshop) -> String {
         document.cards.compactMap { card -> String? in
             guard !card.archived, let lock = card.lock else { return nil }
@@ -315,4 +303,18 @@ nonisolated enum WorkshopPolicy {
         }
         for card in document.cards { try visit(card.id, path: []) }
     }
+}
+
+/// Written by an older version's AI direction changes. Kept only so a saved
+/// workshop file still decodes and saves back unchanged.
+nonisolated enum WorkshopDirectionDecisionOutcome: String, Codable, Sendable {
+    case adopted, keptOriginal
+}
+
+nonisolated struct WorkshopDirectionDecision: Codable, Identifiable, Sendable {
+    let id: UUID
+    let instruction: String
+    let sourceIDs: [UUID]
+    let outcome: WorkshopDirectionDecisionOutcome
+    let createdAt: Date
 }

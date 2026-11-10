@@ -197,7 +197,6 @@ nonisolated enum CanonRegistryStore {
     }
 }
 
-
 nonisolated enum ProjectOrigin: String, Codable, CaseIterable, Identifiable, Sendable {
     case original, adaptation
     var id: String { rawValue }
@@ -234,8 +233,6 @@ nonisolated struct SeriesPlanSpec: Codable, Sendable, Equatable {
         self.targetBodyCharacters = targetBodyCharacters
         self.budgetUSDText = budgetUSDText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-
-    var budgetUSD: Decimal? { UsageMoney.decimal(budgetUSDText) }
 
     private enum CodingKeys: String, CodingKey {
         case origin, episodeCount, ending, targetDurationSeconds, targetBodyCharacters, budgetUSDText
@@ -274,111 +271,8 @@ nonisolated enum SeriesPlanPolicy {
         guard (1...120).contains(spec.episodeCount) else { throw WorkbenchError.message("集数无效。") }
         guard (30...600).contains(spec.targetDurationSeconds) else { throw WorkbenchError.message("单集时长要在 30 到 600 秒之间。") }
         guard (100...8000).contains(spec.targetBodyCharacters) else { throw WorkbenchError.message("单集字数要在 100 到 8000 之间。") }
-        if !spec.budgetUSDText.isEmpty, spec.budgetUSD == nil || (spec.budgetUSD ?? 0) < 0 {
-            throw WorkbenchError.message("预算上限要写成非负数字，例如 20。留空表示不设上限。")
-        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try store.write(String(decoding: encoder.encode(spec), as: UTF8.self), to: "outline/plan-spec.json")
-    }
-    static func validateOutline(_ text: String, count: Int) throws {
-        let regex = try NSRegularExpression(pattern: #"(?m)^\s*(?:#{1,6}\s*)?(?:\|\s*)?第\s*(\d+)\s*集"#)
-        let ns = text as NSString
-        let headings = regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { Int(ns.substring(with: $0.range(at: 1))) }
-        let episodes = Set(headings)
-        guard (1...120).contains(count), headings.count == episodes.count, episodes.isSubset(of: Set(1...count)) else { throw WorkbenchError.message("总纲集号重复或超出整剧规格，请整理后重试。") }
-        let missing = (1...count).filter { !episodes.contains($0) }
-        guard missing.isEmpty else { throw WorkbenchError.message("总纲未覆盖全剧，还缺第" + missing.prefix(12).map(String.init).joined(separator: "、") + "集。请先完成并确认完整总纲。") }
-    }
-
-    /// Locked bytes are the writing and review basis. A draft is used only before that lock exists.
-    static func authoringText(_ kind: LockKind, store: LockedBundleStore) -> String {
-        let locked = (try? store.read(kind.path)) ?? ""
-        if !locked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return locked
-        }
-        return (try? store.read(kind.draftPath)) ?? ""
-    }
-
-    /// The locked block for one episode, from its heading through the line before the next episode heading.
-    static func episodeSection(_ text: String, ordinal: Int) throws -> String {
-        let regex = try NSRegularExpression(pattern: #"(?m)^\s*(?:#{1,6}\s*)?(?:\|\s*)?第\s*(\d+)\s*集.*$"#)
-        let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        guard let index = matches.firstIndex(where: { Int(ns.substring(with: $0.range(at: 1))) == ordinal }) else {
-            throw WorkbenchError.message("已锁总纲没有第\(ordinal)集，不能按大纲写这一集。")
-        }
-        let start = matches[index].range.location
-        let end = index + 1 < matches.count ? matches[index + 1].range.location : ns.length
-        let slice = ns.substring(with: NSRange(location: start, length: end - start))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !slice.isEmpty else { throw WorkbenchError.message("第\(ordinal)集大纲是空的。") }
-        return slice
-    }
-
-    /// Text before the first episode heading is the story synopsis. The rest is the full episode outline.
-    static func designDocuments(_ text: String) throws -> (synopsis: String, episodes: String) {
-        let regex = try NSRegularExpression(pattern: #"(?m)^\s*(?:#{1,6}\s*)?(?:\|\s*)?第\s*\d+\s*集"#)
-        let ns = text as NSString
-        guard let first = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
-            throw WorkbenchError.message("已锁总纲没有分集标题，不能设计本集。")
-        }
-        let synopsis = ns.substring(to: first.range.location).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !synopsis.isEmpty else {
-            throw WorkbenchError.message("已锁总纲缺少故事梗概。请把全剧故事写在第1集标题之前，再锁定。")
-        }
-        let episodes = ns.substring(from: first.range.location).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !episodes.isEmpty else { throw WorkbenchError.message("全部分集大纲是空的。") }
-        return (synopsis, episodes)
-    }
-}
-
-/// Story synopsis, character biographies, and the full episode outline required on every episode-design request.
-nonisolated enum EpisodeDesignCanon {
-    static func biographies(_ characters: [CanonCharacter]) -> String {
-        characters.map { "### \($0.name)\n\($0.profile.trimmingCharacters(in: .whitespacesAndNewlines))" }.joined(separator: "\n\n")
-    }
-    static func prompt(store: LockedBundleStore, registry: CanonRegistry) throws -> String {
-        guard (try store.load()).hasRequiredLocks else {
-            throw WorkbenchError.message("设计本集必须先锁定人设、开局与全部分集大纲。")
-        }
-        let lockedOutline = try store.read(LockKind.outline.path)
-        let outline = SeriesPlanPolicy.authoringText(.outline, store: store)
-        try SeriesPlanPolicy.validateOutline(outline, count: SeriesPlanPolicy.spec(store).episodeCount)
-        guard !registry.characters.isEmpty else { throw WorkbenchError.message("人物小传是空的，不能设计本集。") }
-        _ = try SeriesPlanPolicy.designDocuments(outline)
-        let outlineBlock: String
-        if outline == lockedOutline {
-            outlineBlock = """
-            ## 故事梗概与全部分集大纲
-            与系统消息中的已锁总纲是同一份文本。写这一集时直接遵守那一份，不要另找一份大纲。
-            """
-        } else {
-            let documents = try SeriesPlanPolicy.designDocuments(outline)
-            outlineBlock = """
-            ## 故事梗概
-            \(documents.synopsis)
-
-            ## 全部分集大纲
-            \(documents.episodes)
-            """
-        }
-        let voice = ((try? store.read("characters/voice.md")) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let voiceBlock = voice.isEmpty ? "" : """
-
-        ## 声音档案
-        下面是作者单独记下的说话方式。它不是锁定文件，不能覆盖已锁人设。
-
-        \(voice)
-        """
-        return """
-        本集设计必须同时阅读并遵守下面的文档。故事梗概定全剧走向；人物小传定身份、欲望、缺陷、关系与说话方式；全部分集大纲定每一集的因果和衔接。写当前集时不得改其他集，不得让人物做出这些文档没有的身份或动机。尚未锁定的草稿不能覆盖已锁总纲或已锁人设。
-
-        \(outlineBlock)
-
-        ## 人物小传
-        \(biographies(registry.characters))\(voiceBlock)
-        """
     }
 }

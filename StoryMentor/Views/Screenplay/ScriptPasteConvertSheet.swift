@@ -4,10 +4,8 @@ import SwiftUI
 /// and converting it into standard Final Draft elements.
 struct ScriptPasteConvertSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(AISettingsStore.self) private var aiSettings
 
     @State private var pastedText = ""
-    @State private var useAIIfAvailable = true
     @State private var isProcessing = false
     @State private var errorMessage = ""
     @State private var showingError = false
@@ -16,10 +14,6 @@ struct ScriptPasteConvertSheet: View {
 
     init(onConvert: @escaping (ScriptFormatEngine.FormattedScriptDelivery) -> Void) {
         self.onConvert = onConvert
-    }
-
-    private var hasAPIKey: Bool {
-        aiSettings.selectedCredentialState == .available && aiSettings.hasSelectedAPIKey
     }
 
     private var lineCount: Int {
@@ -75,15 +69,6 @@ struct ScriptPasteConvertSheet: View {
                     .foregroundStyle(.secondary)
 
                 Spacer()
-
-                if hasAPIKey {
-                    Toggle("DeepSeek 结构化识别", isOn: $useAIIfAvailable)
-                        .interfaceFont(.caption)
-                } else {
-                    Text("未配置 API Key，将使用本地快速规则引擎")
-                        .interfaceFont(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
 
             Divider()

@@ -265,13 +265,6 @@ final class ScreenplayStudioSession {
         let paragraphs: [ScreenplayResolvedParagraph]
     }
 
-    /// Who speaks in the other episodes, in episode order, each episode
-    /// read with its own element settings; none when they cannot be read.
-    func otherEpisodeSpeakers() -> [String] {
-        guard let sources = try? otherEpisodeSources() else { return [] }
-        return ScreenplayCharacterRenameSurvey.speakers(in: sources.map(\.paragraphs))
-    }
-
     private func otherEpisodeSources() throws -> [EpisodeSource] {
         let defaults = ScreenplayElementStyleDefinition.defaultStyles(for: project.projectFormat)
         return try project.episodes.sorted(by: { $0.ordinal < $1.ordinal })
@@ -349,7 +342,6 @@ final class ScreenplayStudioSession {
             workspace.documentOptionsData = encoded
         }
     }
-
 }
 
 private struct StudioSessionKey: FocusedValueKey { typealias Value = ScreenplayStudioSession }

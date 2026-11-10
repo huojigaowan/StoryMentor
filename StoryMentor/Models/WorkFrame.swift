@@ -38,11 +38,6 @@ nonisolated struct WorkFrame: Codable, Equatable, Sendable {
     static let fileName = "frame.json"
     static let title = "作品框架"
     static let maximumEpisodes = 120
-    /// Said before a request is sent, not after a trial came back in the wrong world.
-    static let missingGenre = "AI 还不知道这部戏是什么类型。先写下作品框架的类型与基调（试一笔下方或八卦页顶部都能写），它才动笔。"
-    /// 看一眼 from the market compares the drama with others of its kind: without
-    /// the genre there is nothing to compare, so nothing is sent.
-    static let marketNeedsGenre = "从市场看，要先知道这是什么类型的戏：先在八卦页顶部的作品框架里写下类型。"
     /// How the genre's line starts in `materialText`.
     static let genreLabel = "类型与基调："
 
@@ -228,8 +223,6 @@ final class WorkFrameStore {
             frames[projectID] = frame
             revision += 1
             problem = nil
-            // A trial written before the frame changed says its basis changed.
-            CreativeReferenceChanges.post(store: store)
             return true
         } catch {
             problem = "作品框架没有存上：\(error.localizedDescription)"

@@ -7,7 +7,6 @@ struct StoryMaterialTaxonomyTests {
         #expect(StoryMaterialGroup.allCases.map(\.title) == ["主题", "人物", "情节", "待整理"])
         let offered = StoryMaterialGroup.allCases.flatMap(\.areas)
         #expect(offered == [.theme, .characters, .structure])
-        #expect(WorkshopArea.relationships.materialArea == .relationships)
         #expect(WorkshopArea.relationships.materialGroup == .legacy)
     }
 
@@ -24,7 +23,6 @@ struct StoryMaterialTaxonomyTests {
         for (group, areas) in expected {
             for area in areas {
                 #expect(area.materialGroup == group)
-                #expect(area.materialArea == area)
                 let encoded = try JSONEncoder().encode(area)
                 #expect(try JSONDecoder().decode(WorkshopArea.self, from: encoded) == area)
             }
@@ -44,7 +42,7 @@ struct StoryMaterialTaxonomyTests {
         #expect(StoryMaterialGroup.allCases.allSatisfy { $0.canonical == $0 })
     }
 
-    @Test func aSavedRequestRetainsItsOriginalMaterialFactsAndGrouping() throws {
+    @Test func anOlderSavedMaterialRecordStillReads() throws {
         let original = CreativeStoryMaterial(
             id: UUID(), group: .direction, kind: "主题问题", title: "失去与信任",
             status: .locked, text: "她选择相信同伴，救回了被困的人。", episode: nil
@@ -53,7 +51,6 @@ struct StoryMaterialTaxonomyTests {
         #expect(restored == original)
         #expect(restored.group == .direction)
         #expect(restored.group.canonical == .legacy)
-        #expect(restored.isBinding)
     }
 
     @Test func regroupingDoesNotRewriteCardIDsDraftsLocksLinksOrHistory() throws {
@@ -80,7 +77,6 @@ struct StoryMaterialTaxonomyTests {
             let saved = try encoder.encode(original)
             let restored = try JSONDecoder().decode(WorkshopCard.self, from: saved)
             #expect(restored.area.materialGroup.canonical == area.materialGroup)
-            #expect(restored.area.materialArea == area)
             // Presentation lookups do not migrate or discard the serialized
             // identity, original type, current text, pending trial, or history.
             #expect(try encoder.encode(restored) == saved)

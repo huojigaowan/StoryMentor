@@ -235,7 +235,7 @@ final class ICloudBackupController {
 
     func automaticLoop() async {
         while !Task.isCancelled {
-            if automatic, isConfigured, canBackUp, !isBusy, !StoryDigestCoordinator.shared.isStrokeInFlight,
+            if automatic, isConfigured, canBackUp, !isBusy,
                Date.now.timeIntervalSince(lastAttempt) >= 1_800,
                Date.now.timeIntervalSince(lastBackup ?? .distantPast) >= 1_800 {
                 await backUp(manual: false)

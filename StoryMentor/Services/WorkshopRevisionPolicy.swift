@@ -64,32 +64,6 @@ nonisolated enum WorkshopRevisionPolicy {
         }
     }
 
-    static func orderedCardIDs(_ selected: Set<UUID>, document: StoryWorkshop) throws -> [UUID] {
-        let byID = Dictionary(uniqueKeysWithValues: document.cards.map { ($0.id, $0) })
-        for id in selected {
-            guard let card = byID[id] else { throw WorkbenchError.message("排序所选卡片不存在。") }
-            guard !card.archived else { throw WorkbenchError.message("归档卡片不能参与修订排序。") }
-            guard card.area != .manuscript else { throw WorkbenchError.message("单集正文不能参与卡片修订排序。") }
-        }
-        var state: [UUID: Int] = [:], output: [UUID] = []
-        func visit(_ id: UUID) throws {
-            if state[id] == 1 { throw WorkbenchError.message("依据关系形成循环，无法排序。") }
-            if state[id] == 2 { return }
-            guard let card = byID[id] else { throw WorkbenchError.message("依据卡片不存在。") }
-            guard !card.archived else { throw WorkbenchError.message("依据卡片已归档，无法排序。") }
-            guard card.area != .manuscript else { throw WorkbenchError.message("单集正文不能作为修订依据。") }
-            state[id] = 1
-            let bases = card.links.filter { $0.role == .basis }.map(\.sourceID).sorted {
-                (byID[$0].map(stableKey) ?? $0.uuidString) < (byID[$1].map(stableKey) ?? $1.uuidString)
-            }
-            for base in bases { try visit(base) }
-            state[id] = 2
-            if selected.contains(id) { output.append(id) }
-        }
-        for id in selected.sorted(by: { stableKey(byID[$0]!) < stableKey(byID[$1]!) }) { try visit(id) }
-        return output
-    }
-
     private static func add(_ id: UUID, reason: String, source: UUID, inferred: Bool, to result: inout [UUID: (reasons: Set<String>, sources: Set<UUID>, inferred: Bool)]) {
         let existed = result[id] != nil
         var value = result[id] ?? ([], [], inferred)
@@ -121,10 +95,15 @@ nonisolated enum WorkshopRevisionPolicy {
     // Broad review scope is separate from immutable global decisions: a whole
     // synopsis or structural revision may need review across every storyline.
     private static func reverseDirection(_ area: WorkshopArea) -> Bool { [.synopsis, .structure, .timeline, .world].contains(area) }
+    /// How far a decision of this kind reaches: whole story first, wording last.
     private static func rank(_ area: WorkshopArea) -> Int {
-        area.influenceLevel.rawValue
-    }
-    private static func stableKey(_ card: WorkshopCard) -> String {
-        String(format: "%02d|%02d|%03d|%@|%@", rank(card.area), card.area.influenceOrder, card.episodeOrdinal, card.title, card.id.uuidString)
+        switch area {
+        case .genre, .premise, .theme, .conflict, .rule, .ending: 0
+        case .world, .characters, .relationships, .viewpoint: 1
+        case .synopsis, .structure, .events, .storyline, .timeline, .information: 2
+        case .outline, .sequence: 3
+        case .scenes, .location, .prop: 4
+        case .expression, .manuscript: 5
+        }
     }
 }

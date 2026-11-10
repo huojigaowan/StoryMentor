@@ -281,7 +281,6 @@ struct ScreenplayCommands: Commands {
                 .disabled(actions == nil)
             Button("中文人名库…") { actions?.perform(.nameDatabase) }
                 .disabled(actions == nil)
-            Button("英文人名库…") { actions?.perform(.englishNameDatabase) }
                 .disabled(actions == nil)
             Divider()
             Button("角色分场打印…") { actions?.perform(.characterBreakdown) }

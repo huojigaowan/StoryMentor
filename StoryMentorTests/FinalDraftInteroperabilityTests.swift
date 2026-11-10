@@ -217,9 +217,9 @@ struct FinalDraftInteroperabilityTests {
         UserDefaults.standard.set(ScreenplayPlanningMode.script.rawValue, forKey: key)
         defer { if let preference { UserDefaults.standard.set(preference, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
         let controller = FountainEditorController()
-        let view = MinimalScreenplayDocumentView(project: project, documents: [project], writingSeed: .constant(""),
+        let view = MinimalScreenplayDocumentView(project: project, documents: [project],
             onCreateDocument: { nil }, onSelectDocument: { _ in }, onRenameDocument: { _ in }, editorController: controller)
-            .environment(AISettingsStore()).modelContainer(container).frame(width: 1100, height: 820)
+            .modelContainer(container).frame(width: 1100, height: 820)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 820),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -267,10 +267,9 @@ struct FinalDraftInteroperabilityTests {
         let project = StoryProject(title: "原文导入保真", projectFormat: .standard)
         container.mainContext.insert(project)
         let store = LockedBundleStore(root: root.appendingPathComponent("project"))
-        let outcome = try ScriptMaterialImport.importScript(source.text, fileName: source.fileName, fillingEmptyText: true,
-            project: project, context: container.mainContext,
-            session: try WorkshopSession(projectID: project.id, store: store), store: store)
-        #expect(outcome.text == .filled)
+        let outcome = try ScriptIntake.importText(source.text, fileName: source.fileName,
+            project: project, context: container.mainContext, store: store)
+        #expect(outcome.filled)
         #expect(project.currentEpisode?.sourceFormat == .plainText)
         let key = "storymentor.planning.mode", preference = UserDefaults.standard.object(forKey: "storymentor.planning.mode")
         UserDefaults.standard.set(ScreenplayPlanningMode.script.rawValue, forKey: key)
@@ -279,9 +278,9 @@ struct FinalDraftInteroperabilityTests {
             if let versions = try? ScreenplayVersionStore.root(for: project.currentDocumentID) { try? FileManager.default.removeItem(at: versions) }
         }
         func open(_ controller: FountainEditorController) -> NSWindow {
-            let content = MinimalScreenplayDocumentView(project: project, documents: [project], writingSeed: .constant(""),
+            let content = MinimalScreenplayDocumentView(project: project, documents: [project],
                 onCreateDocument: { nil }, onSelectDocument: { _ in }, onRenameDocument: { _ in }, editorController: controller)
-                .environment(AISettingsStore()).modelContainer(container).frame(width: 1100, height: 820)
+                .modelContainer(container).frame(width: 1100, height: 820)
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 820),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false

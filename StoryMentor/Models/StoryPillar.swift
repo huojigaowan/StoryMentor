@@ -2,7 +2,7 @@ import Foundation
 
 /// 剧本的三大件：主题、人物、情节（《像导演一样编剧》）。先定主题，再围绕主题
 /// 选人物，最后发展情节。资料库只有这三张固定表格；每张表仍存成一条资料的
-/// 文字（「栏目：内容」逐行），所以版本、历史、试一笔和导出照常读它。
+/// 文字（「栏目：内容」逐行），所以版本、历史和导出照常读它。
 nonisolated enum StoryPillar: String, CaseIterable, Identifiable, Sendable {
     case theme, character, plot
 
@@ -159,73 +159,12 @@ nonisolated enum StoryPillar: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// What 试一笔 asks of the table, beyond the fields themselves.
-    var craftFocus: [String] {
-        switch self {
-        case .theme: [
-            "主题是作者对事件、人生、人性的立场和判断，不是一种感觉，不能模棱两可；作者把它写成包含冲突和结果（可能的话也包括人物）的一句完整判断。",
-            "只有一个主题；同一素材的多种可能不能并存于一个故事。",
-            "主题靠情节和场面让观众自己看出，不让人物直接说出来。",
-            "思想包装：讲一个真实、具体、可信的故事，找到意义的增长点；有时代背景时要让它影响人物命运和结局，否则只是装饰。",
-        ]
-        case .character: [
-            "一人一张表，用三个维度写清这个人：生理（性别、长相、缺陷）、社会（出身、教育、工作）、心理（性格、情感、潜意识）。",
-            "动机是他自己有的，最好是内部动机；得不到必须有致命影响。一个人物只有一条主动机线。",
-            "压力下的选择要让人觉得他只能这样做、必须这样做：堵死退路；选择不能是理所当然的。",
-            "弧光：开头和结尾对比要有变化，变化有层次、有铺垫，不突然从一个极端跳到另一个极端。",
-            "人物信息用画面、动作和无意之间的对白交代，不用字幕或旁白介绍。",
-        ]
-        case .plot: [
-            "情节就是人物克服障碍追求动机的过程；没有障碍，情节就没有意义，障碍要有难度并反过来作用于人物。",
-            "情节拐点是平衡被打破的点，在第一个 1/10；之后每个 1/10 尽可能安排一个转折或小高潮，最后一个 1/10 是高潮和结局。",
-            "压力下的选择之外，必要时安排在性质和强度上都超过它的升级冲突。",
-            "先写成因果式线性结构，再考虑变形；结构为内容服务。每个情节点都要证明主题，与主题无关的精彩桥段不用。",
-            "找有爆发力的核心空间，抓住决定性瞬间。",
-        ]
-        }
-    }
-
-    /// Nothing here asks the AI to write the table: the author writes, and
-    /// 推回 and 换镜头 beside 试一笔 ask about what is written.
-    var quickAsks: [String] { [] }
-
-    /// Read-only checks under the composer: the AI points at the 资料 and the
-    /// board's cards and writes nothing into the table.
-    var quickChecks: [StoryQuickCheck] {
-        switch self {
-        case .theme: [
-            .init("找板上反驳主题的卡", """
-            只读，proposal 必须为 null。在节拍板卡片和其他资料里，找出哪些人物的选择或事件的结果会反驳、削弱这句主题，或让它付出代价。引用卡片或资料的标题和原句，最多三处；一处都没有时就说没有找到，并指出这句主题现在没有对手。不提出新的主题句，不替作者改写。
-            """),
-            .init("结局能检验这句主题吗", """
-            只读，proposal 必须为 null。对照情节表、大纲和节拍板卡片里的高潮与结局，看结局里人物的选择是证明、推翻还是绕开了这句主题。引用原句；材料不足就说无法判断。不改写主题，不设计新结局。
-            """),
-        ]
-        case .character, .plot: []
-        }
-    }
-
     var question: String {
         switch self {
         case .theme: "这个故事要证明什么判断？冲突是什么，结果是什么？"
         case .character: "这是一个什么样的人？他想要什么，得不到会怎样，在压力下怎样选择，最后变成什么样？"
         case .plot: "人物怎样克服障碍追求动机：拐点在哪里，怎样升级，高潮和结局怎样证明主题？"
         }
-    }
-
-    /// 检查规划 for a table: the checklist, read-only.
-    var reviewInstruction: String {
-        """
-        只读检查这张「\(title)」表，proposal 必须为 null。逐项对照下面的写作前检查清单，只说有依据的发现：引用表里的原句，指出哪一项还不能给出肯定、清晰的回答，以及可选的下一步。材料不足就说无法判断，不给分数，不替作者补成已定事实。
-        \(checks.map { "- " + $0.detail + "（" + $0.lecture + "）" }.joined(separator: "\n"))
-        """
-    }
-
-    /// 按新表格整理: the old text of this entry, and old 资料 that belong here, put into the fields.
-    func reorganizeInstruction(legacyTitles: [String]) -> String {
-        let sources = legacyTitles.isEmpty ? "" : "其他资料里还有这些尚未整理的旧资料，其中属于这张表的内容也整理进来：" + legacyTitles.map { "「\($0)」" }.joined(separator: "、") + "。"
-        let scope = self == .character ? "只整理这一个人物，不写别人的表。" : ""
-        return "把这条资料按「\(title)」表格的栏目重新整理。\(sources)\(scope)只搬运和归类作者已经写下的事实，不新增设定、不改结论；放不进任何栏目的原话放进最接近的栏目，不要丢。没有依据的栏目留空。"
     }
 }
 
@@ -245,18 +184,6 @@ nonisolated struct StoryFormField: Identifiable, Sendable {
         self.label = label
         self.prompt = prompt
         self.multiline = multiline
-    }
-}
-
-/// A read-only check offered as one tap: its label and what the AI is asked.
-nonisolated struct StoryQuickCheck: Identifiable, Sendable {
-    let label: String
-    let instruction: String
-    var id: String { label }
-
-    init(_ label: String, _ instruction: String) {
-        self.label = label
-        self.instruction = instruction
     }
 }
 
