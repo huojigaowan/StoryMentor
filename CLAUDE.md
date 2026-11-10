@@ -1,35 +1,49 @@
 # 剧本工作室
 
 macOS 原生故事与剧本写作应用，SwiftUI + AppKit / TextKit 2，SwiftData 持久化。
-主体由两大核心极统领：**【正文（原稿撰写）】** 与 **【八卦戏理（主故事设计）】**。
-作者写正文；AI 负责东方戏理推演与客观“看一眼”——提供关于这部戏的新信息与结构对照，不写正文，不替作者决定剧情。
+两页：**【正文】**（原稿撰写）与 **【故事】**（主故事设计）。
+作者写正文、判故事；AI 负责问、落戏、把牌摊开——不替作者决定剧情，不判好坏。
 
 ## 开发入口与工具链
 
 - **工程**：`剧本工作室.xcodeproj`；scheme：`StoryMentor`。Swift 6，严格并发 `complete`，默认 MainActor；源码按文件夹加入目标。
-- **本机工具链**：Xcode 27.2 / macOS 27.2。使用新 Apple API 前先用 `xcrun --show-sdk-path` 定位本机 SDK，核对对应框架的 `.swiftinterface`。
-- **构建脚本**：
-  - `./script/build_and_run.sh`：Debug 增量构建，在项目 `.build/` 中运行，不替换 `/Applications` 的版本。
-  - `./script/build_and_run.sh --debug`：Debug 增量构建后进入 LLDB。
-  - `./script/build_and_run.sh --release`：Release 全量构建、签名、安装并启动。
-  - `./script/build_and_run.sh --install`：同样的 Release 安装流程，但不启动。
-  - `./script/build_and_run.sh --dry-run [模式]`：只查看配置、构建动作与运行位置，无构建和安装副作用。
-- **单元测试**：使用 Swift Testing（`import Testing`）。通过 `xcodebuild test -scheme StoryMentor -only-testing:StoryMentorTests/... -destination 'platform=macOS'` 执行。
+- **工具链**：先 `ls -d /Applications/Xcode*.app` 看装的是哪个 Xcode。2026-11-10 起本机只有 Xcode-beta 27.3，`xcode-select` 已指向它，直接 `xcodebuild` 即可。使用新 Apple API 前用 `xcrun --show-sdk-path` 定位 SDK，核对 `.swiftinterface`。
+- **运行**：在 Xcode 里构建运行（仓库里没有构建脚本）。
+- **单元测试**：Swift Testing（`import Testing`）。`xcodebuild test -project 剧本工作室.xcodeproj -scheme StoryMentor -only-testing:StoryMentorTests/... -destination 'platform=macOS'`。测试宿主就是应用本身，跑的时候会开窗口，别去点。
+- **真模型实测**：`StoryMentorTests/StoryJourneyLiveTests.swift`，各有环境变量开关（经 xcodebuild 传要加 `TEST_RUNNER_` 前缀，如 `TEST_RUNNER_STORYMENTOR_LIVE_JOURNEY_WALK=1`）。key 取 `DEEPSEEK_API_KEY` 或沙盒里的 Debug key 文件。只用 `deepseek-flash`、不开推理。
+- **界面自查**：Xcode MCP 的 `RenderPreview`，`StoryJourneyWorkspace.swift` 末尾有两个 `#Preview`。
 
-## 顶层模式体系（核心两大极）
+## 顶层模式
 
-顶层规划模式由 `ScreenplayPlanningMode` 统一管理，已彻底移除独立的西方节拍板页面，全面以八卦戏理作为主故事设计功能区域：
-1. **正文（`.script`）**：
-   - 沉浸式剧本编辑器（Fountain / Final Draft 体系），支持单栏聚焦、水平/垂直双栏对照分屏、纸面缩放、打字机模式、折目条指示（`ScriptBeatBar`）。
-   - 快捷键：`⌘⌥1`。
-2. **八卦戏理（`.bagua`）**：
-   - 全功能主故事设计与推演大殿。融合李渔《闲情偶寄》（立主脑、密针线、减头绪、设波澜）与《易经》阴阳生克体系。
-   - 涵盖四大核心设计维度：**立主脑**（主题冲突）、**生旦谱**（角色网络）、**周天折**（八折大纲）、**排场录**（分集节拍）。
-   - 快捷键：`⌘⌥2`。
-3. **数据向下兼容**：
-   - `ScreenplayPlanningMode.stored(_ raw:)` 自动将历史存档中的 `"节拍板"`、`"节拍规划"`、`"并排"` 等平滑映射至 `.bagua`，杜绝任何崩溃或空状态。
+`ScreenplayPlanningMode`（`ScreenplayPlanningWorkspace.swift`）：
+1. **正文（`.script`，⌘⌥1）**：剧本编辑器（Fountain / Final Draft 体系），单栏、双栏对照、纸面缩放、打字机模式、节拍条（`ScriptBeatBar`）。
+2. **故事（`.bagua`，⌘⌥2）**：`StoryJourneyWorkspace`。枚举名与存储值沿用旧的 `"阴阳八卦"`，旧偏好照常打开；`stored(_:)` 仍把 `"节拍板"` 等旧值映射过来。
 
-## 八卦戏理：起卦演算（主故事设计）
+## 故事页：一回合一屏
+
+左边是「你的戏」（故事线，就是故事本身），右边是这一回合。代码前缀 `StoryJourney`，存档 `planning/story-journey.json`（`StoryJourneyStore`，字段一律可选解码）。
+
+- **七关**（`StoryJourneyStage`）：讲谁 → 他要什么 → 他活在哪 → 身边的人 → 一步一步 → 收场 → 一集一集。步数不固定，何时收场由作者定。
+- **一回合**：本地题库问一句作者亲眼见过的真事（`StoryJourneyQuestions`，不调模型，可「换一问」）→ 作者答 → 出戏 → 牌摊开 → 作者点「落定」或再答一句「换一个」。
+- **作者判，AI 不判**：状态只有 empty / drafted / shown / settled（`StoryJourneyState`），只有作者能落定。盲猜观众的猜测、局面变没变、近了远了、前面有没有来路，都只是摆出来的牌。实测过（deepseek-flash）：让模型当裁判分不出好坏，别再把它们做成关卡。
+- **盲是程序裁的**：盲猜的请求只装 `StoryJourneyRecord.seen(for:)`，这一处和之后的字不进请求；分集时后面还没演到的各步也不给模型看。不靠提示词让模型装作没看见。
+- **一步戏出两版**（`draftRival`）：走不同的路，作者二选一；挑中的再摊牌。
+- **本地检查**（`StoryJourneyChecks`，出戏后自动查，违规只重出一次）：照抄作者真事原话 12 字以上；又用上前面三步以上反复出现的词（人名、作者落定的世界里的地方与东西不算）。
+- **落定的事实模型改不了**：分集时，作者落定的那一步原文由程序放进这一批最后一集的交锋，钩子放进收尾；模型只写怎么走到那儿。
+- **程序盯着的**：连着三步「近了」，下一步要求让他丢点什么（`runsTooSmooth`）；收场的「拿到了没有、交出了什么」只由作者定；没写类型不出戏，「他活在哪」没写时代不出。
+- **来自你说的**：每处可带 `from`，逐字引用作者的话，`StoryJourneyService.verified` 核对得上才显示。
+- **可改、可拖**：落出来的每一栏点进去直接改（`editJourneyLine`），改过摊的牌作废；形状条每步五格，作者自己定他离要的东西多远（`distance`）。
+- **不卡作者**：出戏最多等 300 秒、摊牌 180 秒（`journeyTimed`），有取消；观众还在猜时照样能落定。应用实际常走 Gemini 网页版，一次调用可能几分钟，也可能不回话。
+- **分集与写入**：按作品框架的集数把各步（含收场）分给各集，挨着的、演同一步的几集一批（`StoryJourneyAllocation.batches`），一批一回合。「写入各集大纲」沿用 `BaguaAdoptionLedger`：只改故事页写过、作者没动过的卡，一句话梗概只写空着的；经 `change {}`，一步撤销。
+- **回到正文**：写正文的请求带 `storyJourney`（`CreativeWritingContextBuilder.buildJourneyPayload`，只带作者落定的）；节拍条左侧 `StoryJourneyPlacementPill` 显示本集演的是第几步，点一下回故事页；「看一眼」的「大纲」座位对照故事页的本集梗概（`glanceJourney`）。没有故事页存档的旧项目仍读八卦存档。
+- **没接界面的**：`journeyAsk`（AI 按局面当场问）已写已测，flash 上会重复、会把剧情塞进问句，作者选了只用固定题。
+- **已知的窄处**：整套设计假定「一个人想要一样东西、拿不到」。主题先行、不靠冲突的故事它装不下；这是作者提出、尚未动手的方向。
+
+## 旧的八卦戏理（保留，不再有入口）
+
+代码与 `planning/bagua-ritual.json` 都在，页面 `ScreenplayYinYangBaguaWorkspace` 不再挂载。旧项目的正文页仍会读它（位置条、看一眼、试一笔的 `baguaRitual`）。下面这一节是它的说明，改动旧代码时用得上。
+
+### 八卦戏理：起卦演算
 
 八卦页（`ScreenplayYinYangBaguaWorkspace`）：左边周天罗盘（`BaguaRitualCompass`），右边固定详情栏（`BaguaRitualInspector`）。
 **不靠悬停浮层给结果**：鼠标只做聚光，点选卦位，详情固定显示在右侧，读完不会被鼠标带走。
@@ -74,7 +88,7 @@ macOS 原生故事与剧本写作应用，SwiftUI + AppKit / TextKit 2，SwiftDa
 ## 必须保持的行为准则
 
 - **正文绝对权威**：正文是作者的绝对权威内容，离线仍可写、保存和导出。AI 的字只在作者点了以后才上纸（正文页的替换胶囊、补一行动作、接着写、核对后的改法），每次一步原生撤销，上纸前核对那几个字没变；不在后台改正式稿。
-- **主故事设计聚焦八卦**：故事的结构设计、人物谱系、情节时序全面依托八卦戏理推演展开，不引入西方机械化教条表格，不恢复已被废弃的共创垃圾面板与抽约束牌底栏。
+- **主故事设计在故事页**：结构由一步接一步长出来，不引入西方机械化教条表格，不恢复「AI 出 N 个方向给作者挑」、共创面板与抽约束牌底栏，界面上不出现卦名。
 - **Langer 专注（Mindfulness）与心流守则**：所有 AI 回复须经 Ellen J. Langer mindfulness 检查且简洁扼要，由 `MindfulWritingPolicy` 经 `StoryAITask.instruction` 注入。不得替作者决定人物命运，不打分，不贴好坏标签。
 - **「看一眼」（Glance）守则**：
   - 看什么（全局、单卡、连线、分集大纲、正文选段）× 从哪里看（随它挑、导演/演员/剪辑视角、市场/心理/神话原型、自创视角）。

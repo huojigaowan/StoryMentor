@@ -260,3 +260,75 @@ private final class JourneyRig {
         if let root = try? LockedBundleStore.project(project.id).root { try? FileManager.default.removeItem(at: root) }
     }
 }
+
+/// 故事页的设计回到正文页：写正文的请求、节拍条上的位置、看一眼的参照。
+@MainActor @Suite(.serialized)
+struct StoryJourneyScriptTests {
+    private func record() -> StoryJourneyRecord {
+        var record = StoryJourneyRecord()
+        record.who = StoryJourneyWho(name: "梅素芬", identity: "挡车工", task: "要回让岗字据")
+        record.stake = StoryJourneyStake(want: "保住工位", fear: "母亲知道", block: "弟弟管名单", price: "当众说破")
+        record.people = [StoryJourneyPerson(name: "梅素林", identity: "弟弟", bond: .blocks, want: "留下妻子", pull: "嘴上叫姐"),
+                         StoryJourneyPerson(name: "没落定的人", identity: "路人", bond: .alongside, want: "看热闹")]
+        record.steps = [StoryJourneyStep(title: "饭盒摆门口", action: "她把饭盒摆在厂办门口。", hook: "他开不开抽屉？"),
+                        StoryJourneyStep(title: "袖口擦三下", action: "他把姐姐的名字划进买断栏。", hook: "她何时发现？")]
+        record.ending = StoryJourneyEnding(got: .gotBut, paid: "那台车", title: "字据念完了", action: "她交了车头的钥匙。")
+        record.episodes = (1...4).map {
+            StoryJourneyEpisode(episode: $0, title: "集\($0)", situation: "情境\($0)", conflict: "交锋\($0)", close: "收尾\($0)")
+        }
+        for target in [StoryJourneyTarget.who, .stake, .person(record.people[0].id), .step(record.steps[0].id), .ending,
+                       .episode(1), .episode(2), .episode(4)] {
+            record.accept(target)
+        }
+        return record
+    }
+
+    @Test func writingAnEpisodeCarriesOnlyWhatTheAuthorSettled() throws {
+        let payload = try #require(CreativeWritingContextBuilder.buildJourneyPayload(
+            record(), currentEpisode: 2, episodeTotal: 4, previousEpisodeEndingText: "上一集的最后一行"))
+        #expect(payload.lead?.contains("梅素芬") == true && payload.price == "当众说破")
+        // 没落定的人和没落定的那一步不带
+        #expect(payload.people.map(\.name) == ["梅素林"] && payload.people[0].toLead == "拦他的")
+        #expect(payload.steps.map(\.number) == [1])
+        #expect(payload.currentEpisodeOutline?.conflict == "交锋2" && payload.previousEpisodeOutline?.close == "收尾1")
+        #expect(payload.endingMode == "留扣" && payload.previousEpisodeEndingText == "上一集的最后一行")
+        #expect(payload.ending?.contains("交出：那台车") == true)
+
+        // 第 3 集没落定：没有本集梗概；最后一集收场
+        let third = try #require(CreativeWritingContextBuilder.buildJourneyPayload(record(), currentEpisode: 3, episodeTotal: 4, previousEpisodeEndingText: nil))
+        #expect(third.currentEpisodeOutline == nil && third.previousEpisodeOutline?.episode == 2)
+        let last = try #require(CreativeWritingContextBuilder.buildJourneyPayload(record(), currentEpisode: 4, episodeTotal: 4, previousEpisodeEndingText: nil))
+        #expect(last.endingMode == "收场")
+        // 什么都没落定就不带
+        #expect(CreativeWritingContextBuilder.buildJourneyPayload(StoryJourneyRecord(), currentEpisode: 1, episodeTotal: 4, previousEpisodeEndingText: nil) == nil)
+        #expect(CreativeWritingContextBuilder.buildJourneyPayload(nil, currentEpisode: 1, episodeTotal: 4, previousEpisodeEndingText: nil) == nil)
+        #expect(StoryAITask.creativeWriting.instruction.contains("storyJourney"))
+    }
+
+    @Test func theScriptPageKnowsWhichStepAnEpisodePlays() throws {
+        let rig = try JourneyRig(episodes: 4)
+        defer { rig.cleanup() }
+        let controller = rig.controller
+        WorkFrameStore.shared.update(rig.project.id) { $0.genre = "年代家庭剧"; $0.episodeCount = 4 }
+        // 故事页还没走出一步：没有位置，也没有参照
+        controller.loadStoryJourneyIfNeeded()
+        #expect(controller.journeyPlacement(for: 1) == nil && controller.glanceJourney(episode: 1) == nil)
+
+        controller.storyJourney.record = record()
+        // 三步（含收场）分四集：头一步两集
+        let first = try #require(controller.journeyPlacement(for: 2))
+        #expect(first.stepLabel == "第1步" && first.stepTitle == "饭盒摆门口" && first.title == "集2")
+        #expect(first.previousClose == "收尾1" && !first.isLast)
+        let last = try #require(controller.journeyPlacement(for: 4))
+        #expect(last.stepLabel == "收场" && last.isLast)
+        #expect(controller.journeyPlacement(for: 5) == nil)
+
+        let glance = try #require(controller.glanceJourney(episode: 4))
+        #expect(glance.endingMode == "收场" && glance.conflict == "交锋4" && glance.mainBrain?.contains("梅素芬") == true)
+
+        // 从正文页回来，落在这一集所在的那一批
+        controller.openJourney(episode: 2)
+        #expect(controller.storyJourney.target == .episode(1))
+        #expect(GlanceVantage.bagua.title == "大纲")
+    }
+}

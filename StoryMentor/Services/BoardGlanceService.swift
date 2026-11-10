@@ -245,7 +245,7 @@ nonisolated enum GlanceVantage: String, CaseIterable, Sendable {
         case .myth: "神话与民间原型"
         case .genre: "换一种类型"
         case .rules: "平台规则与法规"
-        case .bagua: "八卦"
+        case .bagua: "大纲"
         }
     }
 
@@ -255,7 +255,7 @@ nonisolated enum GlanceVantage: String, CaseIterable, Sendable {
         case .market: "市场：同类作品与平台惯例"
         case .producer: "制片：钱与拍摄条件"
         case .expert: "戏里那一行的内行"
-        case .bagua: "八卦：本集那一折的梗概"
+        case .bagua: "大纲：故事页给本集的梗概"
         default: title
         }
     }
@@ -278,7 +278,7 @@ nonisolated enum GlanceVantage: String, CaseIterable, Sendable {
         case .myth: "神话与民间原型——这一处和哪个神话、民间故事、传说或原型相似（说清是哪一个），相似在哪、不同在哪。"
         case .genre: "换一种类型——如果把这一处放进另一种类型（喜剧、恐怖、爱情、黑色电影……）里读，同样的字会露出什么；只是换个读法，不建议改类型。"
         case .rules: "平台规则与法规——这一处的内容在播出平台、审查或法律上可能碰到的规定（说清是哪一类规定）；只写有把握的，作者会自己核对，不说该删。"
-        case .bagua: "八卦——输入的 bagua 是作者让八卦推给这一集的参照：周天第几折、何卦、主脑，和这一集梗概的情境（situation）、交锋（conflict）、结尾（ending，endingMode 说是留扣还是收场）；它不是作者写的字。每一条对照梗概里的一处和作者的字：这一处在作者的字里哪一句写到了、写成了什么样，或在这里还没找到；quotes 只抄 subject 或 cards 里作者的字，不抄 bagua 里的字。两边不一样只是一条信息：不说作者该照梗概改，也不说梗概该照作者改，不打分。"
+        case .bagua: "大纲——输入的 bagua 是作者在故事设计里给这一集定下的参照：它在全剧的第几步（旧项目是周天第几折、何卦）、主角与他的事（mainBrain），和这一集梗概的情境（situation）、交锋（conflict）、结尾（ending，endingMode 说是留扣还是收场）；它不是作者写的字。每一条对照梗概里的一处和作者的字：这一处在作者的字里哪一句写到了、写成了什么样，或在这里还没找到；quotes 只抄 subject 或 cards 里作者的字，不抄 bagua 里的字。两边不一样只是一条信息：不说作者该照梗概改，也不说梗概该照作者改，不打分。"
         }
     }
 

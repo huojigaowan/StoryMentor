@@ -110,6 +110,11 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                record.oracle != nil {
                 return true
             }
+            // 故事页落定了本集梗概，或至少定下了他要什么，也可以直接起戏
+            if let journey = (try? StoryJourneyStore.read(store: store)) ?? StoryJourneyStore.read(projectID: projectID),
+               journey.state(of: .stake) == .settled {
+                return true
+            }
         }
         let text = branch == nil ? instructionDraft : followupDraft
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -376,6 +381,20 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                 : "在这里接一笔：一个动作及回应，与前后原文直接衔接。"
         }
         let baguaRecord = (try? BaguaRitualStore.read(store: store)) ?? BaguaRitualStore.read(projectID: projectID)
+        let journeyRecord = (try? StoryJourneyStore.read(store: store)) ?? StoryJourneyStore.read(projectID: projectID)
+        if instruction.isEmpty, override == nil, branch == nil, writingGoal?.kind == .beginning,
+           let journeyRecord, journeyRecord.state(of: .stake) == .settled {
+            // 故事页的设计在先：有本集梗概就照它起戏，没有就照定下的人与事
+            let ep = episodeOrdinal ?? 1
+            if let outline = journeyRecord.episodes.first(where: { $0.episode == ep }),
+               journeyRecord.state(of: .episode(ep)) == .settled {
+                instruction = "照故事页第\(ep)集《\(outline.title)》的梗概起戏（情境：\(outline.situation)；交锋：\(outline.conflict)；收尾：\(outline.close)）"
+                    + (ep > 1 ? "，从上一集的结尾接起，不重复前面的集" : "") + "，按 Final Draft 格式写本集开场正文。"
+            } else if let who = journeyRecord.who, let stake = journeyRecord.stake {
+                instruction = "照故事页定下的人与事起戏（\(who.name)：\(who.task)；他要的：\(stake.want)）"
+                    + (ep > 1 ? "，承接上一集，不重复前面的集" : "") + "，按 Final Draft 格式写第\(ep)集开场正文。"
+            }
+        }
         if instruction.isEmpty, override == nil, branch == nil, writingGoal?.kind == .beginning {
             if let oracle = baguaRecord?.oracle, !oracle.mainBrain.isEmpty {
                 let ep = episodeOrdinal ?? 1
@@ -429,7 +448,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                     scope: [CreativeWriteScope(documentID: documentID, range: capturedRange)],
                     preservations: preservations, protectedSpans: protectedSpans, decisions: decisions,
                     writingGoal: goal, storyNotes: noteSnapshot, storyMaterials: materialSnapshot,
-                    episodePlan: planSnapshot, baguaRitual: baguaRecord, episodeOrdinal: episodeOrdinal)
+                    episodePlan: planSnapshot, baguaRitual: baguaRecord, storyJourney: journeyRecord, episodeOrdinal: episodeOrdinal)
                 let newBranch = CreativeRevisionBranch(projectID: projectID, documentID: documentID,
                     sourceDocuments: sourceDocuments, intent: intent)
                 try persist(newBranch)
@@ -446,7 +465,7 @@ final class CreativeRevisionSession: StrokeRequestOwner {
                 protectedSpans: requestBranch.intent.protectedSpans, decisions: decisions,
                 writingGoal: requestBranch.intent.writingGoal, storyNotes: noteSnapshot,
                 storyMaterials: materialSnapshot, episodePlan: planSnapshot, baguaRitual: baguaRecord,
-                episodeOrdinal: episodeOrdinal)
+                storyJourney: journeyRecord, episodeOrdinal: episodeOrdinal)
             let discussionDependencies = discussionReadDocumentIDs
             let provider = settings.provider
             let model = settings.selectedModel

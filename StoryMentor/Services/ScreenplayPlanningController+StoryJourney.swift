@@ -228,6 +228,60 @@ extension ScreenplayPlanningController {
         persistStoryJourney()
     }
 
+    // MARK: - 回到正文
+
+    /// 正文页节拍条上的位置：本集演的是故事页的第几步。
+    struct JourneyPlacement: Equatable {
+        var episode: Int
+        var stepLabel: String
+        var stepTitle: String
+        var title: String?
+        var previousClose: String?
+        var isLast: Bool
+    }
+
+    /// 本集在故事线上的位置。故事页还没走出一步，或这一集不在集数之内，就没有。
+    func journeyPlacement(for episode: Int) -> JourneyPlacement? {
+        loadStoryJourneyIfNeeded()
+        let record = storyJourney.record
+        let total = journeyEpisodeTotal
+        let units = record.units
+        guard !units.isEmpty, episode >= 1, episode <= total else { return nil }
+        let span = StoryJourneyAllocation.episodeSpans(steps: units.count, episodes: total)[episode - 1]
+        let isEnding = record.ending?.isDrafted == true && span.upperBound == units.count
+        let label = span.count > 1 ? "第\(span.lowerBound)–\(span.upperBound)步"
+            : (isEnding ? "收场" : "第\(span.lowerBound)步")
+        let previous = record.episodes.first { $0.episode == episode - 1 }?.close
+        return JourneyPlacement(
+            episode: episode, stepLabel: label, stepTitle: units[span.upperBound - 1].title,
+            title: record.episodes.first { $0.episode == episode }?.title,
+            previousClose: previous.flatMap { $0.isEmpty ? nil : $0 }, isLast: episode >= total)
+    }
+
+    /// 从正文页回故事页，落在这一集所在的那一处。
+    func openJourney(episode: Int) {
+        loadStoryJourneyIfNeeded()
+        let record = storyJourney.record
+        if let batch = record.batch(holding: episode, total: journeyEpisodeTotal), journeyEpisodeTotal > 1,
+           record.ending?.isDrafted == true {
+            return openJourney(.episode(batch.episodes.lowerBound))
+        }
+        openJourneyFrontier()
+    }
+
+    /// 「看一眼」对照本集梗概时带去的参照。本集在故事页还没有梗概就没有。
+    func glanceJourney(episode: Int) -> GlanceBagua? {
+        loadStoryJourneyIfNeeded()
+        let record = storyJourney.record
+        guard let outline = record.episodes.first(where: { $0.episode == episode }),
+              let placement = journeyPlacement(for: episode) else { return nil }
+        let lead = record.who.map { "\($0.name)：\($0.task)" }
+        return GlanceBagua(
+            episode: episode, fold: "\(placement.stepLabel)《\(placement.stepTitle)》", trigram: "故事页",
+            mainBrain: lead, title: outline.title, situation: outline.situation, conflict: outline.conflict,
+            ending: outline.close, endingMode: placement.isLast ? "收场" : "留扣")
+    }
+
     /// 这一回合现在出不了戏的缘故；出得了就是 nil。
     var journeyBlocker: String? {
         let journey = storyJourney

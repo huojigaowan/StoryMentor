@@ -83,7 +83,9 @@ struct ScriptBeatBar: View {
     var body: some View {
         let page = Double(controller.session.editor.currentPage)
         HStack(spacing: 6) {
-            if let placement = controller.baguaPlacement(for: controller.deskEpisode) {
+            if let placement = controller.journeyPlacement(for: controller.deskEpisode) {
+                StoryJourneyPlacementPill(placement: placement, onOpen: { openStory(placement.episode) })
+            } else if let placement = controller.baguaPlacement(for: controller.deskEpisode) {
                 BaguaPlacementPill(placement: placement, onOpen: { openBagua(placement.trigram) })
             }
             if let found = controller.deskBeats() {
@@ -114,7 +116,7 @@ struct ScriptBeatBar: View {
                 Text("第\(controller.deskEpisode)集还没有大纲")
                     .interfaceFont(.caption)
                     .foregroundStyle(.secondary)
-                Button("去八卦推演故事") { openBagua(nil) }
+                Button("去故事页设计") { openStory(controller.deskEpisode) }
                     .buttonStyle(.link)
                     .interfaceFont(.caption)
                 Spacer(minLength: 0)
@@ -126,11 +128,53 @@ struct ScriptBeatBar: View {
         .onAppear { controller.loadBaguaRitualIfNeeded() }
     }
 
+    /// 先把正文存下，再去故事页，落在这一集所在的那一处
+    private func openStory(_ episode: Int) {
+        ScreenplayEditorSync.flush(projectID: controller.session.project.id)
+        controller.openJourney(episode: episode)
+        modeRaw = ScreenplayPlanningMode.bagua.rawValue
+    }
+
     /// 先把正文存下，再去八卦页；带着卦就选中那一卦
     private func openBagua(_ trigram: BaguaTrigram?) {
         ScreenplayEditorSync.flush(projectID: controller.session.project.id)
         if let trigram { controller.selectTrigram(trigram) }
         modeRaw = ScreenplayPlanningMode.bagua.rawValue
+    }
+}
+
+/// 本集在故事线上的位置：演的是第几步；悬停看本集的题、上一集怎么收的、这一集留扣还是收场，点一下回故事页。
+struct StoryJourneyPlacementPill: View {
+    let placement: ScreenplayPlanningController.JourneyPlacement
+    let onOpen: () -> Void
+
+    private var detail: String {
+        var lines = ["第\(placement.episode)集演的是\(placement.stepLabel)《\(placement.stepTitle)》"]
+        if let title = placement.title, !title.isEmpty { lines.append("本集：\(title)") }
+        if let close = placement.previousClose { lines.append("上一集收在：\(close)") }
+        lines.append(placement.isLast ? "这一集收场" : "这一集留扣")
+        lines.append("点一下回故事页")
+        return lines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 3) {
+                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("\(placement.stepLabel) · \(placement.stepTitle)")
+                    .interfaceFont(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(detail)
+        .accessibilityIdentifier("screenplay.desk.story-placement")
     }
 }
 

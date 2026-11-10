@@ -119,8 +119,8 @@ extension ScreenplayPlanningController {
             if case .episode(let number) = seat { request.otherEpisode = try self.otherEpisode(number) }
             if seat == .vantage(.bagua) {
                 switch scope {
-                case .manuscript: request.bagua = self.glanceBagua(episode: self.deskEpisode)
-                case .outline(let number): request.bagua = self.glanceBagua(episode: number)
+                case .manuscript: request.bagua = self.glanceJourney(episode: self.deskEpisode) ?? self.glanceBagua(episode: self.deskEpisode)
+                case .outline(let number): request.bagua = self.glanceJourney(episode: number) ?? self.glanceBagua(episode: number)
                 case .board, .card, .link: break
                 }
             }
